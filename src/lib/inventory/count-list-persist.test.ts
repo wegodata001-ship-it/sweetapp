@@ -6,10 +6,18 @@ import { describe, it } from "node:test";
 import {
   applyExclusionsToOrderedIds,
   displayOrderByProductId,
+  drainPendingOrderWrites,
   mergeShelfProductOrder,
+  sameProductIdOrder,
+  shouldClearPendingOrderAfterWrite,
   sortIdsBySavedOrder,
 } from "./count-list-persist";
-import { normalizeCountDay } from "./count-exclusions";
+import {
+  GLOBAL_EXCLUSION_COUNT_DAY,
+  GLOBAL_EXCLUSION_LOCATION_KEY,
+  mergeExcludedProductIds,
+  normalizeCountDay,
+} from "./count-exclusions";
 
 describe("applyExclusionsToOrderedIds", () => {
   it("removes excluded products and keeps relative order of the rest", () => {
@@ -116,5 +124,60 @@ describe("save-path guards (delete + reorder before success notice)", () => {
     const locBOrder = applyExclusionsToOrderedIds(["p1", "p3"], []);
     assert.deepEqual(locAOrder, ["p2"]);
     assert.ok(locBOrder.includes(sharedProduct));
+  });
+
+  it("merges a partial page reorder without dropping the rest of the shelf", () => {
+    const shelf = ["p1", "p2", "p3", "p4", "p5"];
+    const page1Reordered = ["p2", "p1", "p3"];
+    assert.deepEqual(mergeShelfProductOrder(page1Reordered, shelf), [
+      "p2",
+      "p1",
+      "p3",
+      "p4",
+      "p5",
+    ]);
+  });
+});
+
+describe("product-order write clearing (stale race)", () => {
+  it("compares order by value, not by array reference", () => {
+    assert.equal(sameProductIdOrder(["a", "b"], ["a", "b"]), true);
+    assert.equal(sameProductIdOrder(["a", "b"], ["b", "a"]), false);
+    assert.equal(shouldClearPendingOrderAfterWrite({
+      pendingIds: ["c", "a", "b"],
+      writtenIds: ["c", "a", "b"],
+    }), true);
+    assert.equal(shouldClearPendingOrderAfterWrite({
+      pendingIds: ["b", "a", "c"],
+      writtenIds: ["c", "a", "b"],
+    }), false);
+  });
+
+  it("keeps the latest reorder when writes are drained in sequence", () => {
+    let server = "";
+    const last = drainPendingOrderWrites({
+      writes: [
+        ["a", "b", "c"],
+        ["c", "a", "b"],
+        ["b", "c", "a"],
+      ],
+      applyWrite: (ids) => {
+        server = ids.join(",");
+      },
+    });
+    assert.equal(last, "b,c,a");
+    assert.equal(server, "b,c,a");
+  });
+
+  it("unions round + global exclusions so a global remove stays hidden on every shelf", () => {
+    const roundOnly = ["p1"];
+    const globalOnly = ["p2"];
+    const hiddenOnShelfA = mergeExcludedProductIds(roundOnly, globalOnly);
+    const hiddenOnShelfB = mergeExcludedProductIds([], globalOnly);
+    assert.ok(hiddenOnShelfA.includes("p2"));
+    assert.ok(hiddenOnShelfB.includes("p2"));
+    assert.ok(!hiddenOnShelfB.includes("p1"));
+    assert.equal(GLOBAL_EXCLUSION_LOCATION_KEY, "__all__");
+    assert.equal(GLOBAL_EXCLUSION_COUNT_DAY, "*");
   });
 });

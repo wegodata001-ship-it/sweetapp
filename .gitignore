@@ -38,6 +38,10 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 .env.production.audit
+# local UI/DB test secrets — never commit
+scripts/.local-ui-secrets.env
+scripts/.local-ui-secrets.*
+!scripts/.local-ui-secrets.env.example
 
 # vercel
 .vercel

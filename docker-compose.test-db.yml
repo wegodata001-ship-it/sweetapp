@@ -1,0 +1,24 @@
+# Local throwaway Postgres for inventory exclusion/order integration tests ONLY.
+# Never point this at Supabase / Production.
+# Require POSTGRES_PASSWORD from the environment (do not commit real passwords).
+services:
+  wego-test-db:
+    image: postgres:16-alpine
+    container_name: wego-erp-test-db
+    restart: "no"
+    ports:
+      - "54329:5432"
+    environment:
+      POSTGRES_USER: wego_test
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for local test DB}
+      POSTGRES_DB: wego_erp_test
+    volumes:
+      - wego_erp_test_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wego_test -d wego_erp_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  wego_erp_test_pgdata:

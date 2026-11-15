@@ -17,6 +17,14 @@ export function canRemoveCountRow(role: string | null | undefined): boolean {
 }
 
 /**
+ * הסרה מכל הספירות (כל המיקומים / ימים הבאים) — אותם תפקידים כמו הסרת שורה,
+ * כי ההשפעה רחבה יותר ונאכפת גם ב־API.
+ */
+export function canExcludeFromAllCounts(role: string | null | undefined): boolean {
+  return isInventoryManager(role);
+}
+
+/**
  * צפייה בסיכומי ספירות חוצי־מיקומים ושליחתם במייל.
  * סיכום חושף נתוני ספירה של כל המיקומים ושל כל העובדים, ולכן מוגבל לאותם
  * תפקידים כמו הסרת שורה — עובד שסופר מדף בודד אינו רואה את התמונה המלאה.

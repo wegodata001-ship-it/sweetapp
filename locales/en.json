@@ -3372,7 +3372,11 @@
           "dismissBelowMin": "Dismiss",
           "removeRow": "Remove from count",
           "removeRowDone": "«{{name}}» was removed from the current count",
+          "removeRowDoneGlobal": "«{{name}}» was excluded from all counts until restored",
           "removeRowFailed": "Removing the product from the count failed",
+          "excludedListTitle": "Products excluded from count",
+          "excludedScopeRound": "current count",
+          "excludedScopeGlobal": "all counts",
           "duplicateCountTitle": "This location was already counted today ({{count}})",
           "duplicateCountShort": "⚠ Previous count exists today ({{count}})",
           "duplicateCountDetails": "Details",
@@ -3389,6 +3393,7 @@
           "backToEdit": "Back to editing",
           "saved": "Count saved",
           "saveFailed": "Save failed",
+          "orderSaveFailed": "Failed to save product order — reorder or retry before leaving",
           "nothingToSave": "Enter at least one quantity",
           "productAdded": "Product added",
           "statusMatch": "OK",
@@ -3419,9 +3424,15 @@
         },
         "removeRow": {
           "title": "Remove product from count",
-          "body": "Remove the product «{{name}}» from the current count?",
-          "hint": "⚠️ The product will not be deleted from the system. It is only removed from the active count, and will appear again in the next count.",
-          "confirm": "Remove from count"
+          "body": "Choose how to remove «{{name}}» from the count:",
+          "hint": "⚠️ The product is not deleted from the catalog or historical records. Current-count removal affects this location and this day only.",
+          "confirm": "Remove from current count",
+          "confirmGlobal": "Exclude from all counts",
+          "optionRoundTitle": "Remove from current count only",
+          "optionRoundHint": "Removed from this location's count for today only, and returns tomorrow. Other storage locations are unaffected.",
+          "optionGlobalTitle": "Remove from all counts",
+          "optionGlobalHint": "Excluded from active and new count lists at every storage location until an authorized user restores it. Catalog, quantities, movements, and historical counts are untouched.",
+          "optionGlobalConfirm": "I confirm I want to exclude this product from all storage locations and future counts."
         },
         "deleteShelf": {
           "title": "Delete storage location",

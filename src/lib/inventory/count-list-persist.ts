@@ -15,6 +15,58 @@ export function applyExclusionsToOrderedIds(
   return orderedIds.filter((id) => !excluded.has(id));
 }
 
+/** Deep equality for product-order arrays (not reference equality). */
+export function sameProductIdOrder(
+  a: string[] | null | undefined,
+  b: string[] | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * After a write finishes, decide whether pending local order can be cleared.
+ * Stale in-flight writes must not clear a newer pending order.
+ */
+export function shouldClearPendingOrderAfterWrite(params: {
+  pendingIds: string[] | null | undefined;
+  writtenIds: string[];
+}): boolean {
+  return sameProductIdOrder(params.pendingIds, params.writtenIds);
+}
+
+/**
+ * Simulate serialized order-save drain: always persist the latest pending snapshot,
+ * never let an older write win after a newer reorder.
+ */
+export function drainPendingOrderWrites(params: {
+  writes: string[][];
+  /** Mutated by the "server"; last successful write wins only if drained in order */
+  applyWrite: (ids: string[]) => void;
+}): string {
+  let pending: string[] | null = null;
+  let lastApplied = "";
+  for (const next of params.writes) {
+    pending = next.slice();
+    while (pending && pending.length > 0) {
+      const snapshot = pending.slice();
+      params.applyWrite(snapshot);
+      lastApplied = snapshot.join(",");
+      if (shouldClearPendingOrderAfterWrite({ pendingIds: pending, writtenIds: snapshot })) {
+        pending = null;
+      }
+      // If a newer reorder arrived during applyWrite, tests mutate via side channel —
+      // production uses a lock + re-check of pendingOrderIdsRef.
+      break;
+    }
+  }
+  return lastApplied;
+}
+
 /**
  * Merge a drag-and-drop front list into the full shelf order.
  * Front ids that are not on this shelf are dropped; remaining shelf ids keep

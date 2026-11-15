@@ -68,6 +68,8 @@ import {
   type ProductTransferResult,
 } from "@/lib/inventory/product-transfer-client";
 import { CountRowRemoveConfirmModal } from "./count-row-remove-confirm-modal";
+import type { ExclusionScopeKind } from "@/lib/inventory/count-exclusions";
+import { shouldClearPendingOrderAfterWrite } from "@/lib/inventory/count-list-persist";
 import { CountSummaryModal } from "./count-summary-modal";
 import { CountSummaryEmailModal } from "./count-summary-email-modal";
 
@@ -170,6 +172,7 @@ type RemovedRowSnapshot = {
   index: number;
   actual?: string;
   workerQty?: WorkerQtyMap;
+  exclusionScope: ExclusionScopeKind;
 };
 
 async function downloadSessionExport(sessionId: string, format: "pdf" | "xlsx") {
@@ -253,6 +256,14 @@ function ShelfCountModalInner({
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string } | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [lastRemoved, setLastRemoved] = useState<RemovedRowSnapshot | null>(null);
+  /** שורות Soft-Exclusion פעילות (סבב + גלובלי) — לשחזור אחרי יציאה/כניסה */
+  const [excludedRows, setExcludedRows] = useState<
+    {
+      inventoryProductId: string;
+      productName: string;
+      exclusionScope: ExclusionScopeKind;
+    }[]
+  >([]);
   const [workersOpen, setWorkersOpen] = useState(false);
   const [editProduct, setEditProduct] = useState<ProductEditValues | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -294,8 +305,10 @@ function ShelfCountModalInner({
   const orderTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** סדר ממתין לשמירה — לא נאבד ב־debounce / סגירת מודאל */
   const pendingOrderIdsRef = useRef<string[] | null>(null);
+  /** שרשור כתיבות סדר — מונע שכתיבה ישנה תדרוס סדר חדש יותר */
+  const orderSaveTailRef = useRef<Promise<boolean>>(Promise.resolve(true));
   /** מוצרים שהוסרו בסבב הנוכחי — נשמרים שוב ב־«שמור ספירה» למקרה שה־POST המיידי נקטע */
-  const pendingExcludedIdsRef = useRef<Set<string>>(new Set());
+  const pendingExcludedIdsRef = useRef<Map<string, ExclusionScopeKind>>(new Map());
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const qtyInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const loadingMoreRef = useRef(false);
@@ -552,6 +565,37 @@ function ShelfCountModalInner({
         setBaselineValidated(true);
         setRefreshWarning(null);
         setError(null);
+        void (async () => {
+          try {
+            const exParams = new URLSearchParams();
+            if (locationId?.trim()) exParams.set("locationId", locationId.trim());
+            if (shelfName.trim()) exParams.set("location", shelfName.trim());
+            if (countDate) exParams.set("countDate", countDate);
+            const exRes = await fetch(`/api/inventory/count-exclusions?${exParams}`, {
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: ac.signal,
+            });
+            const exJson = (await exRes.json()) as {
+              ok?: boolean;
+              data?: {
+                inventoryProductId: string;
+                productName: string;
+                exclusionScope?: ExclusionScopeKind;
+              }[];
+            };
+            if (ac.signal.aborted || !exRes.ok || !exJson.ok) return;
+            setExcludedRows(
+              (exJson.data ?? []).map((row) => ({
+                inventoryProductId: row.inventoryProductId,
+                productName: row.productName,
+                exclusionScope: row.exclusionScope === "global" ? "global" : "round",
+              })),
+            );
+          } catch {
+            /* ignore secondary list errors */
+          }
+        })();
 
         if (mode !== "revalidate" && locationId?.trim() && !sessionId) {
           const draft = loadCountDraft(locationId.trim(), countDate);
@@ -596,7 +640,8 @@ function ShelfCountModalInner({
   useEffect(() => {
     if (!open) return;
     pendingOrderIdsRef.current = null;
-    pendingExcludedIdsRef.current = new Set();
+    pendingExcludedIdsRef.current = new Map();
+    setExcludedRows([]);
     void runCountLoad("initial");
     return () => {
       loadAbortRef.current?.abort();
@@ -620,7 +665,7 @@ function ShelfCountModalInner({
           }),
         }).catch(() => undefined);
       }
-      for (const productId of pendingExcludedIdsRef.current) {
+      for (const [productId, exclusionScope] of pendingExcludedIdsRef.current) {
         void fetch("/api/inventory/count-exclusions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -628,9 +673,10 @@ function ShelfCountModalInner({
           keepalive: true,
           body: JSON.stringify({
             inventoryProductId: productId,
-            locationId: scope.locationId || undefined,
-            location: scope.shelfName || undefined,
-            countDate: scope.countDate,
+            exclusionScope,
+            locationId: exclusionScope === "round" ? scope.locationId || undefined : undefined,
+            location: exclusionScope === "round" ? scope.shelfName || undefined : undefined,
+            countDate: exclusionScope === "round" ? scope.countDate : undefined,
           }),
         }).catch(() => undefined);
       }
@@ -800,6 +846,7 @@ function ShelfCountModalInner({
         index: idx,
         actual: actualById[productId],
         workerQty: workerQtyByProduct[productId],
+        exclusionScope: "round",
       };
       setProducts((prev) => prev.filter((p) => p.id !== productId));
       setActualById((prev) => {
@@ -966,7 +1013,7 @@ function ShelfCountModalInner({
     [markTouched, workers],
   );
 
-  const writeProductOrder = useCallback(
+  const writeProductOrderSnapshot = useCallback(
     async (orderedIds: string[]): Promise<boolean> => {
       if (orderedIds.length === 0) return true;
       try {
@@ -981,9 +1028,14 @@ function ShelfCountModalInner({
             location: shelfName.trim() || undefined,
           }),
         });
-        const j = (await res.json()) as { ok?: boolean };
+        const j = (await res.json()) as { ok?: boolean; error?: string };
         if (!res.ok || !j.ok) return false;
-        if (pendingOrderIdsRef.current === orderedIds) {
+        if (
+          shouldClearPendingOrderAfterWrite({
+            pendingIds: pendingOrderIdsRef.current,
+            writtenIds: orderedIds,
+          })
+        ) {
           pendingOrderIdsRef.current = null;
         }
         return true;
@@ -994,44 +1046,77 @@ function ShelfCountModalInner({
     [locationId, shelfName],
   );
 
+  /**
+   * כתיבת סדר בסריאליזציה: תמיד מרוקנים את ה־pending העדכני.
+   * כתיבה ישנה לא יכולה לדרוס סדר חדש שנקבע בזמן שהבקשה הייתה באוויר.
+   */
   const flushProductOrder = useCallback(async (): Promise<boolean> => {
     if (orderTimer.current) {
       clearTimeout(orderTimer.current);
       orderTimer.current = null;
     }
-    const orderedIds = pendingOrderIdsRef.current;
-    if (!orderedIds || orderedIds.length === 0) return true;
-    return writeProductOrder(orderedIds);
-  }, [writeProductOrder]);
+    const run = orderSaveTailRef.current
+      .catch(() => true)
+      .then(async () => {
+        let ok = true;
+        // Drain loop — אם המשתמש שינה סדר תוך כדי שמירה, נכתוב שוב את האחרון
+        while (pendingOrderIdsRef.current && pendingOrderIdsRef.current.length > 0) {
+          const snapshot = pendingOrderIdsRef.current.slice();
+          ok = await writeProductOrderSnapshot(snapshot);
+          if (!ok) return false;
+          if (
+            shouldClearPendingOrderAfterWrite({
+              pendingIds: pendingOrderIdsRef.current,
+              writtenIds: snapshot,
+            })
+          ) {
+            pendingOrderIdsRef.current = null;
+          }
+        }
+        return ok;
+      });
+    orderSaveTailRef.current = run.then(
+      () => true,
+      () => true,
+    );
+    return run;
+  }, [writeProductOrderSnapshot]);
 
   const persistProductOrder = useCallback(
     (orderedIds: string[]) => {
-      pendingOrderIdsRef.current = orderedIds;
+      pendingOrderIdsRef.current = orderedIds.slice();
       if (orderTimer.current) clearTimeout(orderTimer.current);
       orderTimer.current = setTimeout(() => {
         orderTimer.current = null;
-        const ids = pendingOrderIdsRef.current;
-        if (!ids) return;
-        void writeProductOrder(ids);
+        void flushProductOrder().then((ok) => {
+          if (!ok) setError(t("orderSaveFailed"));
+        });
       }, ORDER_SAVE_MS);
     },
-    [writeProductOrder],
+    [flushProductOrder, t],
   );
 
   const writeCountExclusion = useCallback(
-    async (productId: string): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      productId: string,
+      exclusionScope: ExclusionScopeKind,
+    ): Promise<{ ok: boolean; error?: string }> => {
       try {
+        const body: Record<string, string> = {
+          inventoryProductId: productId,
+          exclusionScope,
+        };
+        if (exclusionScope === "round") {
+          if (locationId?.trim()) body.locationId = locationId.trim();
+          if (shelfName.trim()) body.location = shelfName.trim();
+          if (countDate) body.countDate = countDate;
+        }
         const res = await fetch("/api/inventory/count-exclusions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
           keepalive: true,
-          body: JSON.stringify({
-            inventoryProductId: productId,
-            locationId: locationId?.trim() || undefined,
-            location: shelfName.trim() || undefined,
-            countDate,
-          }),
+          body: JSON.stringify(body),
         });
         const j = (await res.json()) as { ok?: boolean; error?: string };
         if (!res.ok || !j.ok) {
@@ -1046,14 +1131,14 @@ function ShelfCountModalInner({
   );
 
   const flushPendingExclusions = useCallback(async (): Promise<boolean> => {
-    const ids = [...pendingExcludedIdsRef.current];
-    if (ids.length === 0) return true;
-    for (const productId of ids) {
-      const result = await writeCountExclusion(productId);
+    const entries = [...pendingExcludedIdsRef.current.entries()];
+    if (entries.length === 0) return true;
+    for (const [productId, exclusionScope] of entries) {
+      const result = await writeCountExclusion(productId, exclusionScope);
       if (!result.ok) return false;
     }
     // נשמרו ב־DB — אין צורך לשלוח שוב ב־keepalive בסגירה
-    pendingExcludedIdsRef.current = new Set();
+    pendingExcludedIdsRef.current = new Map();
     return true;
   }, [writeCountExclusion]);
 
@@ -1086,13 +1171,45 @@ function ShelfCountModalInner({
     return params;
   }, [countDate, locationId, shelfName]);
 
+  const refreshExcludedRows = useCallback(async () => {
+    if (!locationId?.trim() && !shelfName.trim()) {
+      setExcludedRows([]);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/inventory/count-exclusions?${roundParams()}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const j = (await res.json()) as {
+        ok?: boolean;
+        data?: {
+          inventoryProductId: string;
+          productName: string;
+          exclusionScope?: ExclusionScopeKind;
+        }[];
+      };
+      if (!res.ok || !j.ok) return;
+      setExcludedRows(
+        (j.data ?? []).map((row) => ({
+          inventoryProductId: row.inventoryProductId,
+          productName: row.productName,
+          exclusionScope: row.exclusionScope === "global" ? "global" : "round",
+        })),
+      );
+    } catch {
+      /* רשימת שחזור משנית — לא חוסמת ספירה */
+    }
+  }, [locationId, roundParams, shelfName]);
+
   /**
-   * הסרת מוצר מהספירה הנוכחית — Optimistic.
+   * הסרת מוצר מהספירה — Optimistic.
    * השורה נעלמת מיד וה־KPI מתעדכן; אם השרת מסרב, השורה מוחזרת בדיוק למקומה.
    * המוצר עצמו אינו נמחק — לא מהקטלוג, לא מהמדף ולא מספירות עבר.
+   * round = מיקום+יום · global = כל הספירות עד שחזור.
    */
   const removeRowFromCount = useCallback(
-    async (productId: string) => {
+    async (productId: string, exclusionScope: ExclusionScopeKind = "round") => {
       const index = products.findIndex((p) => p.id === productId);
       if (index < 0) return;
       const snapshot: RemovedRowSnapshot = {
@@ -1100,6 +1217,7 @@ function ShelfCountModalInner({
         index,
         actual: actualById[productId],
         workerQty: workerQtyByProduct[productId],
+        exclusionScope,
       };
 
       setRemovingId(productId);
@@ -1135,7 +1253,7 @@ function ShelfCountModalInner({
       });
       rowRefs.current.delete(productId);
 
-      pendingExcludedIdsRef.current.add(productId);
+      pendingExcludedIdsRef.current.set(productId, exclusionScope);
 
       const rollback = () => {
         pendingExcludedIdsRef.current.delete(productId);
@@ -1155,15 +1273,32 @@ function ShelfCountModalInner({
       };
 
       try {
-        const result = await writeCountExclusion(productId);
+        const result = await writeCountExclusion(productId, exclusionScope);
         if (!result.ok) {
           rollback();
           setError(result.error ?? t("removeRowFailed"));
           return;
         }
         setLastRemoved(snapshot);
-        setNotice(t("removeRowDone", { name: snapshot.row.name }));
+        setExcludedRows((prev) => {
+          if (prev.some((r) => r.inventoryProductId === productId)) return prev;
+          return [
+            {
+              inventoryProductId: productId,
+              productName: snapshot.row.name,
+              exclusionScope,
+            },
+            ...prev,
+          ];
+        });
+        setNotice(
+          t(
+            exclusionScope === "global" ? "removeRowDoneGlobal" : "removeRowDone",
+            { name: snapshot.row.name },
+          ),
+        );
         scheduleShelfRefresh();
+        void refreshExcludedRows();
       } catch {
         rollback();
         setError(t("removeRowFailed"));
@@ -1174,6 +1309,7 @@ function ShelfCountModalInner({
     [
       actualById,
       products,
+      refreshExcludedRows,
       scheduleShelfRefresh,
       t,
       workerQtyByProduct,
@@ -1189,8 +1325,18 @@ function ShelfCountModalInner({
     setRemovingId(productId);
     setError(null);
     try {
-      const params = roundParams();
-      params.set("inventoryProductId", productId);
+      const params =
+        snapshot.exclusionScope === "global"
+          ? new URLSearchParams({
+              inventoryProductId: productId,
+              exclusionScope: "global",
+            })
+          : (() => {
+              const p = roundParams();
+              p.set("inventoryProductId", productId);
+              p.set("exclusionScope", "round");
+              return p;
+            })();
       const res = await fetch(`/api/inventory/count-exclusions?${params}`, {
         method: "DELETE",
         credentials: "same-origin",
@@ -1219,14 +1365,76 @@ function ShelfCountModalInner({
         setWorkerQtyByProduct((prev) => ({ ...prev, [productId]: snapshot.workerQty! }));
       }
       setLastRemoved(null);
+      setExcludedRows((prev) =>
+        prev.filter((r) => r.inventoryProductId !== productId),
+      );
       setNotice(t("restoreRowDone", { name: snapshot.row.name }));
       scheduleShelfRefresh();
+      void refreshExcludedRows();
     } catch {
       setError(t("removeRowFailed"));
     } finally {
       setRemovingId(null);
     }
-  }, [lastRemoved, roundParams, scheduleShelfRefresh, t, workers]);
+  }, [lastRemoved, refreshExcludedRows, roundParams, scheduleShelfRefresh, t, workers]);
+
+  /** שחזור מפורש מרשימת ההחרגות (כולל אחרי יציאה וכניסה מחדש) */
+  const restoreExcludedProduct = useCallback(
+    async (productId: string, exclusionScope: ExclusionScopeKind) => {
+      const label =
+        excludedRows.find((r) => r.inventoryProductId === productId)?.productName ??
+        lastRemoved?.row.name ??
+        productId;
+      setRemovingId(productId);
+      setError(null);
+      try {
+        const params =
+          exclusionScope === "global"
+            ? new URLSearchParams({
+                inventoryProductId: productId,
+                exclusionScope: "global",
+              })
+            : (() => {
+                const p = roundParams();
+                p.set("inventoryProductId", productId);
+                p.set("exclusionScope", "round");
+                return p;
+              })();
+        const res = await fetch(`/api/inventory/count-exclusions?${params}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        const j = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !j.ok) {
+          setError(j.error ?? t("removeRowFailed"));
+          return;
+        }
+        pendingExcludedIdsRef.current.delete(productId);
+        setExcludedRows((prev) =>
+          prev.filter((r) => r.inventoryProductId !== productId),
+        );
+        if (lastRemoved?.row.id === productId) setLastRemoved(null);
+        setNotice(t("restoreRowDone", { name: label }));
+        scheduleShelfRefresh();
+        await runCountLoad("revalidate");
+        void refreshExcludedRows();
+      } catch {
+        setError(t("removeRowFailed"));
+      } finally {
+        setRemovingId(null);
+      }
+    },
+    [
+      excludedRows,
+      lastRemoved?.row.id,
+      lastRemoved?.row.name,
+      refreshExcludedRows,
+      roundParams,
+      runCountLoad,
+      scheduleShelfRefresh,
+      t,
+    ],
+  );
 
   const hasWorkers = workers.length > 0;
 
@@ -1658,12 +1866,23 @@ function ShelfCountModalInner({
 
   const requestClose = useCallback(() => {
     if (savingAll) return;
-    if (!readOnly && hasDirtyChanges) {
-      setConfirmCloseOpen(true);
-      return;
-    }
-    onClose();
-  }, [hasDirtyChanges, onClose, readOnly, savingAll]);
+    void (async () => {
+      // סדר שעדיין לא נשמר — לא סוגרים לפני ניסיון flush (אחרת keepalive עלול להפסיד למירוץ)
+      if (!readOnly && pendingOrderIdsRef.current?.length) {
+        const ok = await flushProductOrder();
+        if (!ok) {
+          setError(t("orderSaveFailed"));
+          setConfirmCloseOpen(true);
+          return;
+        }
+      }
+      if (!readOnly && hasDirtyChanges) {
+        setConfirmCloseOpen(true);
+        return;
+      }
+      onClose();
+    })();
+  }, [flushProductOrder, hasDirtyChanges, onClose, readOnly, savingAll, t]);
 
   const exportSession = useCallback(
     async (format: "pdf" | "xlsx") => {
@@ -2054,6 +2273,39 @@ function ShelfCountModalInner({
               </button>
             </div>
           ) : null}
+          {canRemoveRow && excludedRows.length > 0 ? (
+            <div className="mt-2 space-y-1.5 rounded-2xl bg-slate-50 px-3 py-2 ring-1 ring-slate-200">
+              <p className="text-[11px] font-black text-slate-700">{t("excludedListTitle")}</p>
+              {excludedRows.slice(0, 8).map((row) => (
+                <div
+                  key={`${row.exclusionScope}:${row.inventoryProductId}`}
+                  className="flex flex-wrap items-center justify-between gap-2"
+                >
+                  <p className="min-w-0 flex-1 truncate text-xs font-bold text-slate-600">
+                    {row.productName}
+                    <span className="ms-1 font-semibold text-slate-400">
+                      (
+                      {row.exclusionScope === "global"
+                        ? t("excludedScopeGlobal")
+                        : t("excludedScopeRound")}
+                      )
+                    </span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void restoreExcludedProduct(row.inventoryProductId, row.exclusionScope)
+                    }
+                    disabled={removingId !== null}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#e7ecf5] bg-white px-3 py-1.5 text-xs font-black text-[#6c4cff] transition hover:bg-[#f6f8fc] disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                    {t("restoreRow")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           <div className="relative mt-1.5">
             <ScanLine className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-[#6c4cff] ltr:left-2.5 rtl:right-2.5" />
@@ -2389,15 +2641,16 @@ function ShelfCountModalInner({
         open={removeTarget !== null}
         productName={removeTarget?.name ?? ""}
         busy={removingId !== null}
+        canExcludeGlobal={canRemoveRow}
         onCancel={() => {
           if (removingId !== null) return;
           setRemoveTarget(null);
         }}
-        onConfirm={() => {
+        onConfirm={(scope) => {
           const target = removeTarget;
           if (!target) return;
           setRemoveTarget(null);
-          void removeRowFromCount(target.id);
+          void removeRowFromCount(target.id, scope);
         }}
       />
 

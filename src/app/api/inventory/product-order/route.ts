@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prismaAny } from "@/lib/prisma";
 import { requireDb } from "@/lib/api-route";
 import { getSessionFromCookie } from "@/lib/auth/get-session";
-import { mergeShelfProductOrder } from "@/lib/inventory/count-list-persist";
 import {
-  ensureProductOnShelf,
+  displayOrderByProductId,
+  mergeShelfProductOrder,
+} from "@/lib/inventory/count-list-persist";
+import {
   orderedProductIdsOnShelf,
   resolveShelf,
 } from "@/lib/inventory/shelf-service";
@@ -12,7 +14,7 @@ import {
 /**
  * PATCH — סדר מוצרים בתוך מקום אחסון (Drag & Drop).
  * נשמר ב־InventoryProductOnLocation.displayOrder — לא משפיע על מחסנים אחרים.
- * לא נוגע בספירות / היסטוריה.
+ * לא נוגע בספירות / היסטוריה / כמויות.
  */
 export async function PATCH(req: NextRequest) {
   const block = await requireDb();
@@ -52,18 +54,27 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "לא נמצאו מוצרים" }, { status: 400 });
     }
 
+    const orderById = displayOrderByProductId(ordered);
+
     await prismaAny.$transaction(async (tx: typeof prismaAny) => {
-      for (let index = 0; index < ordered.length; index++) {
-        const productId = ordered[index]!;
-        await ensureProductOnShelf(tx, productId, locationId);
-        await tx.inventoryProductOnLocation.update({
+      for (const productId of ordered) {
+        const displayOrder = orderById.get(productId) ?? 0;
+        await tx.inventoryProductOnLocation.upsert({
           where: {
             inventoryProductId_locationId: {
               inventoryProductId: productId,
               locationId,
             },
           },
-          data: { displayOrder: index + 1 },
+          create: {
+            inventoryProductId: productId,
+            locationId,
+            displayOrder,
+            minimumQuantity: 0,
+          },
+          update: {
+            displayOrder,
+          },
         });
       }
     });
