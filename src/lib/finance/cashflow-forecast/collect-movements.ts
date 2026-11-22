@@ -38,6 +38,7 @@ const EXPENSE_OUTFLOW_LABEL: Record<ExpenseType, string> = {
   DAILY_PAYMENTS: "תשלום שוטף",
   EXTERNAL_PAYMENTS: "הוצאה חיצונית",
   INVESTMENTS: "השקעה",
+  REPAIR_PAYMENTS: "תשלום תיקונים",
 };
 
 const INSTRUMENT_LABEL: Record<string, string> = {

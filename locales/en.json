@@ -439,6 +439,7 @@
       "expenseWorkers": "Payroll",
       "expenseExternal": "External payments",
       "expenseDev": "Development / investment",
+      "expenseRepair": "Repair payments",
       "zSection": "Z reports / cash",
       "zTotal": "Z total today",
       "zCash": "Cash",
@@ -1337,7 +1338,8 @@
       "dailyPayments": "Daily payments",
       "workerPayments": "Worker payments",
       "externalPayments": "External payments",
-      "investments": "Development & investment payments"
+      "investments": "Development & investment payments",
+      "repairPayments": "Repair payments"
     },
     "actions": {
       "saveDocument": "Save document",
@@ -1467,7 +1469,7 @@
       "intro": "Record invoices and commercial documents; for event clients, deposit and tray fields are shown."
     },
     "expense": {
-      "intro": "Record expenses by payment category — suppliers, daily, workers, external, and investments.",
+      "intro": "Record expenses by payment category — suppliers, daily, workers, external, investments, and repairs.",
       "heading": "Expense registration"
     },
     "document": {

@@ -7,6 +7,7 @@ import {
   HardHat,
   Landmark,
   Sparkles,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/components/i18n-provider";
@@ -26,6 +27,7 @@ const STYLES: Record<
   WORKER_PAYMENTS: { icon: HardHat, accent: "text-emerald-600", bg: "from-emerald-500/10 to-emerald-50", line: "#10b981" },
   EXTERNAL_PAYMENTS: { icon: Hammer, accent: "text-violet-600", bg: "from-violet-500/10 to-violet-50", line: "#8b5cf6" },
   INVESTMENTS: { icon: Sparkles, accent: "text-amber-700", bg: "from-amber-500/15 to-amber-50", line: "#d4a017" },
+  REPAIR_PAYMENTS: { icon: Wrench, accent: "text-rose-600", bg: "from-rose-500/10 to-rose-50", line: "#e11d48" },
 };
 
 const LABEL_KEYS: Record<ExpenseCategoryMetrics["type"], string> = {
@@ -34,6 +36,7 @@ const LABEL_KEYS: Record<ExpenseCategoryMetrics["type"], string> = {
   WORKER_PAYMENTS: "dashboard.redesign.expenseWorkers",
   EXTERNAL_PAYMENTS: "dashboard.redesign.expenseExternal",
   INVESTMENTS: "dashboard.redesign.expenseDev",
+  REPAIR_PAYMENTS: "dashboard.redesign.expenseRepair",
 };
 
 function amountForRange(card: ExpenseCategoryMetrics, period: DashboardPeriod): number {
@@ -73,7 +76,7 @@ export function ExpenseCategoryCards({
       </div>
       <div
         key={period}
-        className={`grid flex-1 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 lg:grid-rows-1 ${fade.fade}`}
+        className={`grid flex-1 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 lg:grid-rows-1 ${fade.fade}`}
       >
         {displayCards.map((card) => {
           const style = STYLES[card.type];

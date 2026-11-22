@@ -5,6 +5,7 @@ export const EXPENSE_TYPE_VALUES = [
   "WORKER_PAYMENTS",
   "EXTERNAL_PAYMENTS",
   "INVESTMENTS",
+  "REPAIR_PAYMENTS",
 ] as const;
 
 export type ExpenseType = (typeof EXPENSE_TYPE_VALUES)[number];
@@ -17,6 +18,7 @@ export const EXPENSE_TYPE_I18N: Record<ExpenseType, string> = {
   WORKER_PAYMENTS: "register.expenseTypes.workerPayments",
   EXTERNAL_PAYMENTS: "register.expenseTypes.externalPayments",
   INVESTMENTS: "register.expenseTypes.investments",
+  REPAIR_PAYMENTS: "register.expenseTypes.repairPayments",
 };
 
 export function isExpenseType(v: unknown): v is ExpenseType {
@@ -29,5 +31,10 @@ export function normalizeExpenseType(v: unknown): ExpenseType {
 
 /** הוצאה בלי כרטסת ספק/עובד — סכום + צד, לא מחירון. */
 export function isPartyOnlyExpenseType(v: unknown): boolean {
-  return v === "DAILY_PAYMENTS" || v === "EXTERNAL_PAYMENTS" || v === "INVESTMENTS";
+  return (
+    v === "DAILY_PAYMENTS" ||
+    v === "EXTERNAL_PAYMENTS" ||
+    v === "INVESTMENTS" ||
+    v === "REPAIR_PAYMENTS"
+  );
 }

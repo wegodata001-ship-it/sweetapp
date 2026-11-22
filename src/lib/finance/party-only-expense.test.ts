@@ -102,4 +102,36 @@ describe("party-only daily expense normalize", () => {
     assert.equal(prepared.lines[0]?.itemName, "وصف");
     assert.equal(incomeExpenseTotalToPay(prepared), 20);
   });
+
+  it("stamps cashflow expenseType REPAIR_PAYMENTS like other party-only types", () => {
+    const ie = emptyIncomeExpensePayload("expense");
+    ie.expenseType = "REPAIR_PAYMENTS";
+    ie.counterpartyName = "ورشة تصليح";
+    ie.docDate = "2026-11-15";
+    ie.documentType = "חשבונית מס";
+    ie.payments = [{ id: "pay-r", instrument: "CASH", amount: "85", notes: "تصليح" }];
+    ie.lines = [{ id: "line-r", itemName: "", quantity: "1", price: "", vatMode: "includes_vat", lineNote: "" }];
+    const prepared = normalizePartyOnlyExpensePayload(ie);
+    assert.equal(incomeExpenseTotalToPay(prepared), 85);
+    const rows = comparableCashFlowRows(
+      buildCashFlowRowsForDocument({
+        id: "doc-repair",
+        documentType: prepared.documentType,
+        title: "مدفوعات تصليحات",
+        category: "הוצאה",
+        totalAmount: 85,
+        notes: null,
+        metadata: prepared,
+        docDate: new Date("2026-11-15T00:00:00.000Z"),
+        createdAt: new Date("2026-11-15T12:00:00.000Z"),
+        customerId: null,
+        customerName: "ورشة تصليح",
+        payments: [],
+      }),
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.entryType, "expense");
+    assert.equal(rows[0]?.amount, 85);
+    assert.equal(rows[0]?.expenseType, "REPAIR_PAYMENTS");
+  });
 });

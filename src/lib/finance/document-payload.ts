@@ -301,7 +301,7 @@ export function workerExpenseLines(payload: IncomeExpensePayload): FinanceLineIt
 }
 
 /**
- * مدفوعات يومية / خارجية / استثمار: المستخدم غالباً يملأ مبلغ الدفع فقط.
+ * مدفوعات يومية / خارجية / استثمار / تصليحات: المستخدم غالباً يملأ مبلغ الدفع فقط.
  * بدون سطر منتجات يكون إجمالي المستند 0 فيُرفض الحفظ. انسخ المبلغ إلى سطر واحد.
  */
 export function normalizePartyOnlyExpensePayload(payload: IncomeExpensePayload): IncomeExpensePayload {
