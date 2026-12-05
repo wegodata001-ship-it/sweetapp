@@ -8,8 +8,10 @@ import {
   buildCopyProductRows,
   collapseIdenticalCopySnapshots,
   formatAllCountSessionsCopyText,
+  copyCountDateRange,
   formatCopyCountDate,
   formatCopyQuantity,
+  locationTotalsFromLatestCounts,
   formatCopyQuantityOrStatus,
   formatCountSessionCopyText,
   isValidCopyYmd,
@@ -30,9 +32,33 @@ describe("count-copy-service formatters", () => {
     assert.equal(isValidCopyYmd("13/08/2026"), false);
   });
 
-  it("formats date as D/M", () => {
+  it("formats date as D/M on the Israel calendar", () => {
     assert.equal(formatCopyCountDate(new Date(2026, 7, 13)), "13/8");
     assert.equal(formatCopyCountDate(new Date(2026, 0, 5)), "5/1");
+    // 22:00 UTC = 01:00 next Israel day in summer
+    assert.equal(formatCopyCountDate("2026-08-12T22:00:00.000Z"), "13/8");
+  });
+
+  it("copy date range uses Israel day bounds", () => {
+    const { start, end } = copyCountDateRange("2026-08-13", "2026-08-13");
+    assert.ok(start.getTime() < new Date("2026-08-13T00:00:00.000Z").getTime());
+    assert.ok(end.getTime() > new Date("2026-08-13T20:59:59.000Z").getTime());
+    assert.equal(formatCopyCountDate(start), "13/8");
+    assert.equal(formatCopyCountDate(new Date(end.getTime() - 1)), "13/8");
+    assert.equal(formatCopyCountDate(end), "14/8");
+  });
+
+  it("location totals match count-screen location qty, not business SUM", () => {
+    const totals = locationTotalsFromLatestCounts(
+      [
+        { inventoryProductId: "p1", locationId: "locA", currentQuantity: 4 },
+        { inventoryProductId: "p1", locationId: "locB", currentQuantity: 11 },
+        { inventoryProductId: "p2", locationId: "locB", currentQuantity: 7 },
+      ],
+      "locA",
+    );
+    assert.equal(totals.get("p1"), 4);
+    assert.equal(totals.get("p2"), 0);
   });
 
   it("keeps explicit zero and arabic names", () => {

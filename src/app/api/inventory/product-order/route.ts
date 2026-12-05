@@ -1,15 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prismaAny } from "@/lib/prisma";
 import { requireDb } from "@/lib/api-route";
 import { getSessionFromCookie } from "@/lib/auth/get-session";
 import {
-  displayOrderByProductId,
-  mergeShelfProductOrder,
-} from "@/lib/inventory/count-list-persist";
-import {
-  orderedProductIdsOnShelf,
-  resolveShelf,
-} from "@/lib/inventory/shelf-service";
+  persistShelfProductOrder,
+  ProductOrderSaveError,
+} from "@/lib/inventory/product-order-service";
 
 /**
  * PATCH — סדר מוצרים בתוך מקום אחסון (Drag & Drop).
@@ -41,49 +36,26 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "יותר מדי מוצרים" }, { status: 400 });
     }
 
-    const shelf = await resolveShelf(body.locationId?.trim() ?? null, body.location?.trim());
-    if (!shelf?.id) {
-      return NextResponse.json({ ok: false, error: "מיקום לא נמצא" }, { status: 404 });
-    }
-    const locationId = shelf.id;
-
-    const shelfOrdered = await orderedProductIdsOnShelf(shelf);
-    const ordered = mergeShelfProductOrder(productIds, shelfOrdered);
-
-    if (ordered.length === 0) {
-      return NextResponse.json({ ok: false, error: "לא נמצאו מוצרים" }, { status: 400 });
-    }
-
-    const orderById = displayOrderByProductId(ordered);
-
-    await prismaAny.$transaction(async (tx: typeof prismaAny) => {
-      for (const productId of ordered) {
-        const displayOrder = orderById.get(productId) ?? 0;
-        await tx.inventoryProductOnLocation.upsert({
-          where: {
-            inventoryProductId_locationId: {
-              inventoryProductId: productId,
-              locationId,
-            },
-          },
-          create: {
-            inventoryProductId: productId,
-            locationId,
-            displayOrder,
-            minimumQuantity: 0,
-          },
-          update: {
-            displayOrder,
-          },
-        });
-      }
+    const data = await persistShelfProductOrder({
+      productIds,
+      locationId: body.locationId,
+      location: body.location,
     });
 
-    return NextResponse.json({
-      ok: true,
-      data: { saved: ordered.length, productIds: ordered, locationId },
-    });
+    return NextResponse.json({ ok: true, data });
   } catch (e) {
+    if (e instanceof ProductOrderSaveError) {
+      if (e.code === "LOCATION_NOT_FOUND") {
+        return NextResponse.json({ ok: false, error: "מיקום לא נמצא" }, { status: 404 });
+      }
+      if (e.code === "EMPTY") {
+        return NextResponse.json({ ok: false, error: "לא נמצאו מוצרים" }, { status: 400 });
+      }
+      return NextResponse.json(
+        { ok: false, error: "ORDER_VERIFY_FAILED" },
+        { status: 500 },
+      );
+    }
     return NextResponse.json(
       { ok: false, error: e instanceof Error ? e.message : "שגיאה" },
       { status: 500 },

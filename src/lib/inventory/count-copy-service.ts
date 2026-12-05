@@ -1,6 +1,7 @@
 /**
  * העתקת ספירות היסטוריות לפי טווח תאריכים — Read Only.
- * מקור רשימת מוצרים: מוצרים פעילים על המיקום (כמו מסך הספירה).
+ * מקור רשימת מוצרים: מוצרים על המיקום בסדר המדף (כמו מסך הספירה), אחרי החרגות.
+ * כמויות בטקסט ההעתקה: מלאי המיקום הנוכחי (כמו מסך הספירה), לא SUM בין מחסנים.
  * כמויות: מ־InventoryCount של הסשן; מוצר בלי שורה = לא נספר (לא 0).
  * לא יוצר/מעדכן/מוחק ספירות או מלאי.
  */
@@ -12,19 +13,21 @@ import {
 } from "@/lib/inventory/count-session-status";
 import {
   LATEST_COUNT_ORDER_BY,
-  productTotalsFromLatestCounts,
+  previousQtyFromCounts,
 } from "@/lib/inventory/count-latest";
-import { daySpanRange } from "@/lib/inventory/daily-count-report";
 import {
   loadExcludedProductIds,
-  normalizeCountDay,
   resolveCountRoundScope,
 } from "@/lib/inventory/count-exclusions";
 import {
   orderedProductIdsOnShelf,
   resolveShelf,
 } from "@/lib/inventory/shelf-service";
-import { israelYmd } from "@/lib/inventory/count-history-audit";
+import {
+  addCalendarDaysYmd,
+  israelDayStartUtc,
+  israelYmd,
+} from "@/lib/inventory/count-history-audit";
 
 export type CountCopyProduct = {
   inventoryProductId: string;
@@ -241,11 +244,50 @@ export function buildCopyProductRows(params: {
   return rows;
 }
 
-/** תאריך להעתקה: 13/8 (ללא אפס מוביל) */
+/** טווח ימי לוח ישראל — [תחילת from, תחילת היום שאחרי to) */
+export function copyCountDateRange(from: string, to: string): { start: Date; end: Date } {
+  return {
+    start: israelDayStartUtc(from),
+    end: israelDayStartUtc(addCalendarDaysYmd(to, 1)),
+  };
+}
+
+/**
+ * כמות להעתקה = מלאי המיקום של הסשן (כמו מסך הספירה), לא SUM בין מחסנים.
+ */
+export function locationTotalsFromLatestCounts(
+  counts: Array<{
+    inventoryProductId: string;
+    locationId: string | null;
+    currentQuantity: number;
+  }>,
+  locationId: string | null,
+): Map<string, number> {
+  const byProduct = new Map<
+    string,
+    { locationId: string | null; currentQuantity: number }[]
+  >();
+  for (const row of counts) {
+    const pid = String(row.inventoryProductId ?? "").trim();
+    if (!pid) continue;
+    const list = byProduct.get(pid) ?? [];
+    list.push({ locationId: row.locationId, currentQuantity: row.currentQuantity });
+    byProduct.set(pid, list);
+  }
+  const out = new Map<string, number>();
+  for (const [pid, list] of byProduct) {
+    out.set(pid, previousQtyFromCounts(list, locationId));
+  }
+  return out;
+}
+
+/** תאריך להעתקה לפי לוח ישראל: 13/8 (ללא אפס מוביל) */
 export function formatCopyCountDate(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
   if (Number.isNaN(d.getTime())) return "—";
-  return `${d.getDate()}/${d.getMonth() + 1}`;
+  const ymd = israelYmd(d);
+  const [, m, day] = ymd.split("-").map(Number);
+  return `${day}/${m}`;
 }
 
 export function formatCopyQuantity(qty: number): string {
@@ -349,7 +391,7 @@ export async function listSessionsForCopy(params: {
 
   const take = Math.min(200, Math.max(1, params.take ?? 100));
   const locationId = params.locationId?.trim() || null;
-  const { start, end } = daySpanRange(from, to);
+  const { start, end } = copyCountDateRange(from, to);
 
   const sessions = await prismaAny.inventoryCountSession.findMany({
     where: {
@@ -482,7 +524,16 @@ export async function listSessionsForCopy(params: {
           locationId: string | null;
           currentQuantity: number;
         }>);
-  const totalsByProductId = productTotalsFromLatestCounts(latestCountRows);
+  const totalsByLocationId = new Map<string, Map<string, number>>();
+  const locationTotals = (lid: string | null) => {
+    const key = lid ?? "";
+    let cached = totalsByLocationId.get(key);
+    if (!cached) {
+      cached = locationTotalsFromLatestCounts(latestCountRows, lid);
+      totalsByLocationId.set(key, cached);
+    }
+    return cached;
+  };
   // fallback משורות הסשן אם המוצר נמחק מהקטלוג
   for (const session of typedSessions) {
     for (const line of session.lines) {
@@ -503,7 +554,7 @@ export async function listSessionsForCopy(params: {
 
     let orderedIds: string[];
     if (shelfInfo) {
-      const countDay = normalizeCountDay(session.countDate.toISOString());
+      const countDay = israelYmd(session.countDate);
       const scope = resolveCountRoundScope(shelfInfo.shelf, countDay);
       const cacheKey = `${scope.locationKey}|${scope.countDay}`;
       let excluded = exclusionCache.get(cacheKey);
@@ -529,7 +580,7 @@ export async function listSessionsForCopy(params: {
       orderedProductIds: orderedIds,
       productsById,
       explicitCountsByProductId: explicitCounts,
-      totalsByProductId,
+      totalsByProductId: locationTotals(session.locationId),
     });
 
     result.push({

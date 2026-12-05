@@ -1016,20 +1016,36 @@ function ShelfCountModalInner({
   const writeProductOrderSnapshot = useCallback(
     async (orderedIds: string[]): Promise<boolean> => {
       if (orderedIds.length === 0) return true;
-      try {
+      const payload = JSON.stringify({
+        productIds: orderedIds,
+        locationId: locationId?.trim() || undefined,
+        location: shelfName.trim() || undefined,
+      });
+      const attempt = async (): Promise<boolean> => {
         const res = await fetch("/api/inventory/product-order", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
           keepalive: true,
-          body: JSON.stringify({
-            productIds: orderedIds,
-            locationId: locationId?.trim() || undefined,
-            location: shelfName.trim() || undefined,
-          }),
+          body: payload,
         });
-        const j = (await res.json()) as { ok?: boolean; error?: string };
+        const j = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          data?: { productIds?: unknown; saved?: unknown };
+        };
         if (!res.ok || !j.ok) return false;
+        const savedIds = Array.isArray(j.data?.productIds)
+          ? j.data.productIds.map((id) => String(id ?? "").trim()).filter(Boolean)
+          : [];
+        if (savedIds.length === 0) return false;
+        if (Number(j.data?.saved) !== savedIds.length) return false;
+        let cursor = 0;
+        for (const id of orderedIds) {
+          const idx = savedIds.indexOf(id, cursor);
+          if (idx < 0) return false;
+          cursor = idx + 1;
+        }
         if (
           shouldClearPendingOrderAfterWrite({
             pendingIds: pendingOrderIdsRef.current,
@@ -1039,8 +1055,16 @@ function ShelfCountModalInner({
           pendingOrderIdsRef.current = null;
         }
         return true;
+      };
+      try {
+        if (await attempt()) return true;
+        return await attempt();
       } catch {
-        return false;
+        try {
+          return await attempt();
+        } catch {
+          return false;
+        }
       }
     },
     [locationId, shelfName],

@@ -14,7 +14,7 @@ import {
   uniqueCopyProductsByRecordId,
   type CountCopySession,
 } from "@/lib/inventory/count-copy-service";
-import { localYmd } from "@/components/ops/inventory-count/utils";
+import { israelCalendarDateString } from "@/lib/staff/work-date";
 
 type LocationOption = { id: string; name: string };
 
@@ -56,7 +56,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
 function defaultFrom(): string {
   const d = new Date();
   d.setDate(d.getDate() - 7);
-  return localYmd(d);
+  return israelCalendarDateString(d);
 }
 
 export function CountCopyModal({ open, onClose, locations }: Props) {
@@ -69,7 +69,7 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
   );
 
   const [from, setFrom] = useState(defaultFrom);
-  const [to, setTo] = useState(() => localYmd(new Date()));
+  const [to, setTo] = useState(() => israelCalendarDateString(new Date()));
   const [locationId, setLocationId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +80,7 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
   useEffect(() => {
     if (!open) return;
     setFrom(defaultFrom());
-    setTo(localYmd(new Date()));
+    setTo(israelCalendarDateString(new Date()));
     setLocationId("");
     setSessions(null);
     setError(null);
