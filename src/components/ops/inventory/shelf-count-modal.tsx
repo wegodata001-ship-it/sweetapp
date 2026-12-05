@@ -4,6 +4,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,6 +54,9 @@ import {
 } from "@/lib/inventory/count-draft";
 import {
   canSaveWithLoadGuards,
+  countModalScopeKey,
+  shouldResetCountModalForScope,
+  shouldShowCountLoadingState,
   shouldShowEmptyInventoryMessage,
   shouldShowInitialLoadError,
   type CountLoadPhase,
@@ -69,7 +73,10 @@ import {
 } from "@/lib/inventory/product-transfer-client";
 import { CountRowRemoveConfirmModal } from "./count-row-remove-confirm-modal";
 import type { ExclusionScopeKind } from "@/lib/inventory/count-exclusions";
-import { shouldClearPendingOrderAfterWrite } from "@/lib/inventory/count-list-persist";
+import {
+  shouldClearOrderSaveErrorAfterWrite,
+  shouldClearPendingOrderAfterWrite,
+} from "@/lib/inventory/count-list-persist";
 import { CountSummaryModal } from "./count-summary-modal";
 import { CountSummaryEmailModal } from "./count-summary-email-modal";
 
@@ -322,6 +329,51 @@ function ShelfCountModalInner({
     shelfName: shelfName.trim(),
   });
   tRef.current = t;
+
+  const scopeKey = countModalScopeKey({
+    open,
+    locationId,
+    shelfName,
+    sessionId,
+    countDate,
+  });
+  const [activeScopeKey, setActiveScopeKey] = useState(scopeKey);
+  if (
+    shouldResetCountModalForScope({
+      previousScopeKey: activeScopeKey,
+      nextScopeKey: scopeKey,
+      open,
+    })
+  ) {
+    setActiveScopeKey(scopeKey);
+    setLoading(true);
+    setLoadPhase("loading");
+    setBaselineValidated(false);
+    setProducts([]);
+    setWorkers([]);
+    setActualById({});
+    setWorkerQtyByProduct({});
+    setExistingCountToday(null);
+    setHasMore(false);
+    setListTotal(0);
+    setActiveSessionId(null);
+    setSessionNumber(null);
+    setError(null);
+    setNotice(null);
+    setRefreshWarning(null);
+    setExcludedRows([]);
+    setDraftOffer(null);
+    setDraftStale(null);
+    setDraftLegacy(null);
+  } else if (!open && activeScopeKey !== scopeKey) {
+    setActiveScopeKey(scopeKey);
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    hadSuccessfulLoadRef.current = false;
+    loadAbortRef.current?.abort();
+  }, [open, scopeKey]);
 
   useEffect(() => {
     persistScopeRef.current = {
@@ -1113,7 +1165,21 @@ function ShelfCountModalInner({
       orderTimer.current = setTimeout(() => {
         orderTimer.current = null;
         void flushProductOrder().then((ok) => {
-          if (!ok) setError(t("orderSaveFailed"));
+          if (!ok) {
+            setNotice(null);
+            setError(t("orderSaveFailed"));
+            return;
+          }
+          setError((current) =>
+            shouldClearOrderSaveErrorAfterWrite({
+              writeOk: true,
+              currentError: current,
+              orderSaveFailedMessage: t("orderSaveFailed"),
+            })
+              ? null
+              : current,
+          );
+          setNotice(t("orderSaved"));
         });
       }, ORDER_SAVE_MS);
     },
@@ -1637,7 +1703,10 @@ function ShelfCountModalInner({
 
   const saveCount = useCallback(
     async (opts?: { closeAfterSave?: boolean }) => {
-      if (!canSaveWithLoadGuards({ loadPhase, baselineValidated })) {
+      if (
+        shouldShowCountLoadingState({ loadPhase, loading }) ||
+        !canSaveWithLoadGuards({ loadPhase, baselineValidated })
+      ) {
         setError(t("refreshFailedWarning"));
         return false;
       }
@@ -1874,6 +1943,7 @@ function ShelfCountModalInner({
       flushPendingExclusions,
       flushProductOrder,
       hasWorkers,
+      loading,
       loadPhase,
       baselineValidated,
       locationId,
@@ -1895,10 +1965,21 @@ function ShelfCountModalInner({
       if (!readOnly && pendingOrderIdsRef.current?.length) {
         const ok = await flushProductOrder();
         if (!ok) {
+          setNotice(null);
           setError(t("orderSaveFailed"));
           setConfirmCloseOpen(true);
           return;
         }
+        setError((current) =>
+          shouldClearOrderSaveErrorAfterWrite({
+            writeOk: true,
+            currentError: current,
+            orderSaveFailedMessage: t("orderSaveFailed"),
+          })
+            ? null
+            : current,
+        );
+        setNotice(t("orderSaved"));
       }
       if (!readOnly && hasDirtyChanges) {
         setConfirmCloseOpen(true);
@@ -2400,9 +2481,10 @@ function ShelfCountModalInner({
             if (nearBottom) void loadMoreProducts();
           }}
         >
-          {loading && loadPhase === "loading" ? (
-            <div className="flex justify-center py-16">
+          {shouldShowCountLoadingState({ loadPhase, loading }) ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-16">
               <Loader2 className="h-8 w-8 animate-spin text-[#6c4cff]" />
+              <p className="text-sm font-semibold text-slate-500">{t("loading")}</p>
             </div>
           ) : showInitialLoadError ? (
             <div className="mx-auto flex max-w-md flex-col items-center gap-3 py-16 text-center">

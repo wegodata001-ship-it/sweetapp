@@ -281,6 +281,23 @@ export function locationTotalsFromLatestCounts(
   return out;
 }
 
+/** מפתח טווח/מיקום לתוצאת העתקה — תוצאה ישנה לא תואמת בחירה חדשה */
+export function copyQueryKey(from: string, to: string, locationId: string): string {
+  return `${from.trim()}|${to.trim()}|${locationId.trim()}`;
+}
+
+/** מותר להעתיק רק תוצאה שנטענה עבור הבחירה הנוכחית, ולא בזמן טעינה */
+export function canUseLoadedCopySessions(args: {
+  sessions: unknown[] | null | undefined;
+  loadedQueryKey: string | null | undefined;
+  activeQueryKey: string;
+  loading: boolean;
+}): boolean {
+  if (args.loading) return false;
+  if (!args.sessions || args.sessions.length === 0) return false;
+  return Boolean(args.loadedQueryKey) && args.loadedQueryKey === args.activeQueryKey;
+}
+
 /** תאריך להעתקה לפי לוח ישראל: 13/8 (ללא אפס מוביל) */
 export function formatCopyCountDate(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;

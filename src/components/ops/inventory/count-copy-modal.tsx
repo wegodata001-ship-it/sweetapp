@@ -5,7 +5,9 @@ import { Check, ClipboardCopy, Loader2, X } from "lucide-react";
 import { useI18n } from "@/components/i18n-provider";
 import { useToast } from "@/components/toast-provider";
 import {
+  canUseLoadedCopySessions,
   collapseIdenticalCopySnapshots,
+  copyQueryKey,
   formatAllCountSessionsCopyText,
   formatCopyCountDate,
   formatCopyQuantity,
@@ -74,8 +76,17 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<CountCopySession[] | null>(null);
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyLock = useRef(false);
+  const loadSeq = useRef(0);
+  const activeQueryKey = copyQueryKey(from, to, locationId);
+
+  if (sessions !== null && loadedQueryKey !== activeQueryKey) {
+    setSessions(null);
+    setLoadedQueryKey(null);
+    setCopiedId(null);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -83,6 +94,7 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
     setTo(israelCalendarDateString(new Date()));
     setLocationId("");
     setSessions(null);
+    setLoadedQueryKey(null);
     setError(null);
     setCopiedId(null);
   }, [open]);
@@ -93,9 +105,12 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
   );
 
   const load = useCallback(async () => {
+    const requestKey = copyQueryKey(from, to, locationId);
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     setSessions(null);
+    setLoadedQueryKey(null);
     try {
       const qs = new URLSearchParams({ from, to });
       if (locationId) qs.set("locationId", locationId);
@@ -108,15 +123,18 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
         error?: string;
         data?: { sessions?: CountCopySession[] };
       };
+      if (seq !== loadSeq.current) return;
       if (!res.ok || !j.ok) {
         setError(j.error ?? tC("loadFailed"));
         return;
       }
       setSessions(collapseIdenticalCopySnapshots(j.data?.sessions ?? []));
+      setLoadedQueryKey(requestKey);
     } catch {
+      if (seq !== loadSeq.current) return;
       setError(tC("loadFailed"));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [from, to, locationId, tC]);
 
@@ -145,12 +163,20 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
     }
   };
 
+  const canCopyLoaded = canUseLoadedCopySessions({
+    sessions,
+    loadedQueryKey,
+    activeQueryKey,
+    loading,
+  });
+
   const handleCopySession = (session: CountCopySession) => {
+    if (!canCopyLoaded) return;
     void writeCopy(session.id, formatCountSessionCopyText(session, locale), "copiedOne");
   };
 
   const handleCopyAll = () => {
-    if (!sessions || sessions.length === 0) return;
+    if (!canCopyLoaded || !sessions) return;
     void writeCopy("__all__", formatAllCountSessionsCopyText(sessions, locale), "copiedAll");
   };
 
@@ -242,11 +268,18 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
             </p>
           ) : null}
 
-          {sessions && sessions.length === 0 ? (
+          {loading ? (
+            <div className="mt-6 flex flex-col items-center justify-center gap-2 py-8">
+              <Loader2 className="h-7 w-7 animate-spin text-[#6c4cff]" />
+              <p className="text-sm font-semibold text-slate-500">{tC("loading")}</p>
+            </div>
+          ) : null}
+
+          {!loading && sessions && sessions.length === 0 ? (
             <p className="mt-4 text-center text-sm font-semibold text-slate-500">{tC("empty")}</p>
           ) : null}
 
-          {sessions && sessions.length > 0 ? (
+          {!loading && canCopyLoaded && sessions && sessions.length > 0 ? (
             <div className="mt-4 space-y-3">
               <p className="text-center text-[11px] font-bold text-slate-500">
                 {tC("found", { n: sessions.length })}
@@ -261,7 +294,8 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
                       <button
                         type="button"
                         onClick={() => handleCopySession(session)}
-                        className="inline-flex h-10 touch-manipulation items-center gap-1.5 rounded-xl border border-[#e7ecf5] bg-white px-3 text-[11px] font-black text-[#6c4cff]"
+                        disabled={!canCopyLoaded}
+                        className="inline-flex h-10 touch-manipulation items-center gap-1.5 rounded-xl border border-[#e7ecf5] bg-white px-3 text-[11px] font-black text-[#6c4cff] disabled:opacity-40"
                       >
                         {copiedId === session.id ? (
                           <Check className="h-3.5 w-3.5" />
@@ -306,7 +340,7 @@ export function CountCopyModal({ open, onClose, locations }: Props) {
           <button
             type="button"
             onClick={() => handleCopyAll()}
-            disabled={!sessions || sessions.length === 0}
+            disabled={!canCopyLoaded}
             className="flex h-14 w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#6c4cff] text-base font-black text-white shadow-md disabled:opacity-40"
           >
             {copiedId === "__all__" ? (

@@ -9,6 +9,7 @@ import {
   drainPendingOrderWrites,
   mergeShelfProductOrder,
   sameProductIdOrder,
+  shouldClearOrderSaveErrorAfterWrite,
   shouldClearPendingOrderAfterWrite,
   sortIdsBySavedOrder,
 } from "./count-list-persist";
@@ -150,6 +151,25 @@ describe("product-order write clearing (stale race)", () => {
     assert.equal(shouldClearPendingOrderAfterWrite({
       pendingIds: ["b", "a", "c"],
       writtenIds: ["c", "a", "b"],
+    }), false);
+  });
+
+  it("clears only the stale product-order failure after a successful retry", () => {
+    const orderFail = "Failed to save product order";
+    assert.equal(shouldClearOrderSaveErrorAfterWrite({
+      writeOk: true,
+      currentError: orderFail,
+      orderSaveFailedMessage: orderFail,
+    }), true);
+    assert.equal(shouldClearOrderSaveErrorAfterWrite({
+      writeOk: false,
+      currentError: orderFail,
+      orderSaveFailedMessage: orderFail,
+    }), false);
+    assert.equal(shouldClearOrderSaveErrorAfterWrite({
+      writeOk: true,
+      currentError: "Save failed",
+      orderSaveFailedMessage: orderFail,
     }), false);
   });
 

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import {
   canSaveWithLoadGuards,
+  countModalScopeKey,
   dispositionForLoadFailure,
   shouldClearFormOnLoadFailure,
+  shouldResetCountModalForScope,
+  shouldShowCountLoadingState,
   shouldShowEmptyInventoryMessage,
   shouldShowInitialLoadError,
 } from "./count-load-state";
@@ -46,6 +49,40 @@ function runLoadFailure() {
   );
   assert.equal(
     shouldShowEmptyInventoryMessage({ loadPhase: "loaded", productCount: 1 }),
+    false,
+  );
+
+  const locA = countModalScopeKey({
+    open: true,
+    locationId: "loc-a",
+    shelfName: "COPY-LOC-A",
+    countDate: "2026-12-05",
+  });
+  const locB = countModalScopeKey({
+    open: true,
+    locationId: "loc-b",
+    shelfName: "COPY-LOC-B",
+    countDate: "2026-12-05",
+  });
+  assert.notEqual(locA, locB);
+  assert.equal(
+    shouldResetCountModalForScope({
+      previousScopeKey: locA,
+      nextScopeKey: locB,
+      open: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowCountLoadingState({ loadPhase: "loading", loading: true }),
+    true,
+  );
+  assert.equal(
+    shouldShowCountLoadingState({ loadPhase: "loaded", loading: true }),
+    false,
+  );
+  assert.equal(
+    canSaveWithLoadGuards({ loadPhase: "loading", baselineValidated: false }),
     false,
   );
 

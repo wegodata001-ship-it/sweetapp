@@ -18,6 +18,8 @@ import {
   notCountedCopyLabel,
   resolveCopyProductName,
   sessionLinesToExplicitCountMap,
+  canUseLoadedCopySessions,
+  copyQueryKey,
   countedCopyLabel,
   totalCopyLabel,
   uniqueCopyProductsByRecordId,
@@ -59,6 +61,39 @@ describe("count-copy-service formatters", () => {
     );
     assert.equal(totals.get("p1"), 4);
     assert.equal(totals.get("p2"), 0);
+  });
+
+  it("blocks copy until the loaded result matches the current location query", () => {
+    const locA = copyQueryKey("2026-12-05", "2026-12-05", "loc-a");
+    const locB = copyQueryKey("2026-12-05", "2026-12-05", "loc-b");
+    assert.notEqual(locA, locB);
+    assert.equal(
+      canUseLoadedCopySessions({
+        sessions: [{ id: "s1" }],
+        loadedQueryKey: locB,
+        activeQueryKey: locA,
+        loading: false,
+      }),
+      false,
+    );
+    assert.equal(
+      canUseLoadedCopySessions({
+        sessions: [{ id: "s1" }],
+        loadedQueryKey: locA,
+        activeQueryKey: locA,
+        loading: true,
+      }),
+      false,
+    );
+    assert.equal(
+      canUseLoadedCopySessions({
+        sessions: [{ id: "s1" }],
+        loadedQueryKey: locA,
+        activeQueryKey: locA,
+        loading: false,
+      }),
+      true,
+    );
   });
 
   it("keeps explicit zero and arabic names", () => {

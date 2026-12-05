@@ -39,6 +39,19 @@ export function shouldClearPendingOrderAfterWrite(params: {
   return sameProductIdOrder(params.pendingIds, params.writtenIds);
 }
 
+/** אחרי כתיבת סדר מוצלחת — מנקים רק את הודעת כשל שמירת הסדר, לא שגיאות אחרות */
+export function shouldClearOrderSaveErrorAfterWrite(params: {
+  writeOk: boolean;
+  currentError: string | null | undefined;
+  orderSaveFailedMessage: string;
+}): boolean {
+  return (
+    params.writeOk &&
+    Boolean(params.currentError) &&
+    params.currentError === params.orderSaveFailedMessage
+  );
+}
+
 /**
  * Simulate serialized order-save drain: always persist the latest pending snapshot,
  * never let an older write win after a newer reorder.

@@ -39,3 +39,36 @@ export function shouldShowInitialLoadError(args: {
 }): boolean {
   return args.loadPhase === "error" && !args.hadSuccessfulLoad;
 }
+
+/** מזהה סבב מסך ספירה — מיקום/סשן/תאריך. שינוי מחייב הסתרת נתוני הסבב הקודם. */
+export function countModalScopeKey(args: {
+  open: boolean;
+  locationId?: string | null;
+  shelfName?: string | null;
+  sessionId?: string | null;
+  countDate?: string | null;
+}): string {
+  return [
+    args.open ? "1" : "0",
+    args.locationId?.trim() || "",
+    args.shelfName?.trim() || "",
+    args.sessionId?.trim() || "",
+    args.countDate?.trim() || "",
+  ].join("|");
+}
+
+export function shouldResetCountModalForScope(args: {
+  previousScopeKey: string;
+  nextScopeKey: string;
+  open: boolean;
+}): boolean {
+  return args.open && args.previousScopeKey !== args.nextScopeKey;
+}
+
+/** בזמן טעינת מיקום חדש — לא מציגים שורות/כמויות מהמיקום הקודם */
+export function shouldShowCountLoadingState(args: {
+  loadPhase: CountLoadPhase;
+  loading?: boolean;
+}): boolean {
+  return args.loadPhase === "loading";
+}
