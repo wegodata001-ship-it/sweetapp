@@ -1,8 +1,12 @@
 /**
- * העתקת ספירות היסטוריות לפי טווח תאריכים — Read Only.
- * מקור רשימת מוצרים: מוצרים על המיקום בסדר המדף (כמו מסך הספירה), אחרי החרגות.
- * כמויות בטקסט ההעתקה: מלאי המיקום הנוכחי (כמו מסך הספירה), לא SUM בין מחסנים.
- * כמויות: מ־InventoryCount של הסשן; מוצר בלי שורה = לא נספר (לא 0).
+ * העתקת ספירות — Read Only.
+ *
+ * שני מסלולים נפרדים, בלי לערבב ביניהם:
+ * 1) Current full location inventory = same list/order/qty as today's count screen,
+ *    including explicit 0, after the screen exclusions.
+ * 2) Historical count = session lines as saved. Do not invent 0 for uncounted
+ *    products, and do not replace historical qty with current stock.
+ *
  * לא יוצר/מעדכן/מוחק ספירות או מלאי.
  */
 
@@ -17,10 +21,13 @@ import {
 } from "@/lib/inventory/count-latest";
 import {
   loadExcludedProductIds,
+  normalizeCountDay,
   resolveCountRoundScope,
 } from "@/lib/inventory/count-exclusions";
+import { applyExclusionsToOrderedIds } from "@/lib/inventory/count-list-persist";
 import {
   orderedProductIdsOnShelf,
+  productsOnShelfWhere,
   resolveShelf,
 } from "@/lib/inventory/shelf-service";
 import {
@@ -244,6 +251,78 @@ export function buildCopyProductRows(params: {
   return rows;
 }
 
+/**
+ * Current-inventory copy rows: every product on the count screen, including 0.
+ * Copied quantity is the current location stock.
+ */
+export function buildCurrentInventoryCopyRows(params: {
+  orderedProductIds: string[];
+  productsById: Map<string, ProductNameMeta>;
+  locationQtyByProductId: Map<string, number>;
+}): CountCopyProduct[] {
+  return buildCopyProductRows({
+    orderedProductIds: params.orderedProductIds,
+    productsById: params.productsById,
+    explicitCountsByProductId: params.locationQtyByProductId,
+    totalsByProductId: params.locationQtyByProductId,
+  }).map((row) => ({
+    ...row,
+    quantity: row.totalQuantity,
+  }));
+}
+
+/**
+ * Historical copy rows: only products counted in the session, with saved qty.
+ * A product without a session line is omitted and does not receive a default 0.
+ */
+export function buildHistoricalCopyProductRows(params: {
+  orderedProductIds: string[];
+  productsById: Map<string, ProductNameMeta>;
+  explicitCountsByProductId: Map<string, number>;
+}): CountCopyProduct[] {
+  const rows: CountCopyProduct[] = [];
+  const seen = new Set<string>();
+  for (const id of params.orderedProductIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (!params.explicitCountsByProductId.has(id)) continue;
+    const meta = params.productsById.get(id);
+    if (!meta) continue;
+    const qty = params.explicitCountsByProductId.get(id)!;
+    rows.push({
+      inventoryProductId: id,
+      name: meta.nameHe?.trim() || meta.name,
+      nameHe: meta.nameHe,
+      nameAr: meta.nameAr,
+      nameEn: meta.nameEn,
+      quantity: qty,
+      totalQuantity: qty,
+    });
+  }
+  return rows;
+}
+
+/** Session line product ids in save order, unique by product id. */
+export function sessionLineProductIdsInSavedOrder(
+  lines: Array<{ inventoryProductId: string; createdAt?: Date | string | null; id?: string | null }>,
+): string[] {
+  const sorted = [...lines].sort((a, b) => {
+    const at = a.createdAt != null ? new Date(a.createdAt).getTime() : 0;
+    const bt = b.createdAt != null ? new Date(b.createdAt).getTime() : 0;
+    if (at !== bt) return at - bt;
+    return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+  });
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of sorted) {
+    const id = line.inventoryProductId?.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /** טווח ימי לוח ישראל — [תחילת from, תחילת היום שאחרי to) */
 export function copyCountDateRange(from: string, to: string): { start: Date; end: Date } {
   return {
@@ -386,9 +465,117 @@ export function formatAllCountSessionsCopyText(
     .join("\n\n---\n\n");
 }
 
+async function loadCountScreenOrderedIds(shelf: NonNullable<Awaited<ReturnType<typeof resolveShelf>>>): Promise<string[]> {
+  if (!shelf.id) return orderedProductIdsOnShelf(shelf);
+  const placed = (
+    (await prismaAny.inventoryProductOnLocation.findMany({
+      where: { locationId: shelf.id },
+      orderBy: [{ displayOrder: "asc" }, { createdAt: "asc" }],
+      select: { inventoryProductId: true },
+    })) as { inventoryProductId: string }[]
+  ).map((row) => row.inventoryProductId);
+  const placedSet = new Set(placed);
+  const legacy = (
+    (await prismaAny.inventoryProduct.findMany({
+      where: {
+        AND: [productsOnShelfWhere(shelf), { placements: { none: { locationId: shelf.id } } }],
+      },
+      orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+      select: { id: true },
+    })) as { id: string }[]
+  )
+    .map((row) => row.id)
+    .filter((id) => !placedSet.has(id));
+  return [...placed, ...legacy];
+}
+
+async function loadProductsById(productIds: string[]): Promise<Map<string, ProductNameMeta>> {
+  const productsById = new Map<string, ProductNameMeta>();
+  if (productIds.length === 0) return productsById;
+  const productRows = (await prismaAny.inventoryProduct.findMany({
+    where: { id: { in: productIds } },
+    select: {
+      id: true,
+      name: true,
+      nameHe: true,
+      nameAr: true,
+      nameEn: true,
+    },
+  })) as Array<ProductNameMeta & { id: string }>;
+  for (const p of productRows) {
+    productsById.set(p.id, {
+      name: p.name,
+      nameHe: p.nameHe,
+      nameAr: p.nameAr,
+      nameEn: p.nameEn,
+    });
+  }
+  return productsById;
+}
+
+async function loadLatestLocationQty(
+  productIds: string[],
+  locationId: string | null,
+): Promise<Map<string, number>> {
+  if (productIds.length === 0) return new Map();
+  const latestCountRows = (await prismaAny.inventoryCount.findMany({
+    where: {
+      inventoryProductId: { in: productIds },
+      ...ACTIVE_COUNT_LINE_WHERE,
+    },
+    orderBy: LATEST_COUNT_ORDER_BY,
+    distinct: ["inventoryProductId", "locationId"],
+    select: {
+      inventoryProductId: true,
+      locationId: true,
+      currentQuantity: true,
+    },
+  })) as Array<{
+    inventoryProductId: string;
+    locationId: string | null;
+    currentQuantity: number;
+  }>;
+  return locationTotalsFromLatestCounts(latestCountRows, locationId);
+}
+
 /**
- * ספירות COMPLETED (לא VOID) בטווח לפי countDate.
- * רשימת מוצרים = מוצרי המיקום בסדר displayOrder (SSOT של מסך הספירה).
+ * Current full inventory for one location — same roster as the count screen.
+ */
+export async function listCurrentInventoryForCopy(params: {
+  locationId: string;
+  countDate?: string | null;
+}): Promise<CountCopySession> {
+  const locationId = params.locationId.trim();
+  if (!locationId) throw new Error("LOCATION_REQUIRED");
+  const shelf = await resolveShelf(locationId);
+  if (!shelf?.id) throw new Error("LOCATION_NOT_FOUND");
+
+  const countDay = normalizeCountDay(params.countDate);
+  const orderedIds = await loadCountScreenOrderedIds(shelf);
+  const excluded = await loadExcludedProductIds(resolveCountRoundScope(shelf, countDay));
+  const visibleIds = applyExclusionsToOrderedIds(orderedIds, excluded);
+  const productsById = await loadProductsById(visibleIds);
+  const qtyById = await loadLatestLocationQty(visibleIds, shelf.id);
+  const products = buildCurrentInventoryCopyRows({
+    orderedProductIds: visibleIds,
+    productsById,
+    locationQtyByProductId: qtyById,
+  });
+
+  return {
+    id: `current:${shelf.id}:${countDay}`,
+    sessionNumber: 0,
+    locationId: shelf.id,
+    locationName: shelf.name,
+    countDate: israelDayStartUtc(countDay).toISOString(),
+    createdAt: new Date().toISOString(),
+    products,
+  };
+}
+
+/**
+ * Historical COMPLETED sessions in the Israel date range.
+ * Product rows are the session lines as saved, not the current shelf.
  */
 export async function listSessionsForCopy(params: {
   from: string;
@@ -468,90 +655,12 @@ export async function listSessionsForCopy(params: {
   };
 
   const typedSessions = sessions as SessionRow[];
-  const locationIds = [
-    ...new Set(
-      typedSessions
-        .map((s) => s.locationId)
-        .filter((id): id is string => Boolean(id)),
-    ),
-  ];
-
-  /** locationId → ordered product ids (אחרי exclusions לפי יום — נבנה per-session) */
-  const shelfByLocationId = new Map<
-    string,
-    { shelf: NonNullable<Awaited<ReturnType<typeof resolveShelf>>>; orderedIds: string[] }
-  >();
-
-  for (const lid of locationIds) {
-    const shelf = await resolveShelf(lid);
-    if (!shelf) continue;
-    const orderedIds = await orderedProductIdsOnShelf(shelf);
-    shelfByLocationId.set(lid, { shelf, orderedIds });
-  }
-
   const allProductIds = new Set<string>();
-  for (const { orderedIds } of shelfByLocationId.values()) {
-    for (const id of orderedIds) allProductIds.add(id);
-  }
   for (const session of typedSessions) {
     for (const line of session.lines) allProductIds.add(line.inventoryProductId);
   }
 
-  const productRows =
-    allProductIds.size === 0
-      ? []
-      : ((await prismaAny.inventoryProduct.findMany({
-          where: { id: { in: [...allProductIds] } },
-          select: {
-            id: true,
-            name: true,
-            nameHe: true,
-            nameAr: true,
-            nameEn: true,
-          },
-        })) as Array<ProductNameMeta & { id: string }>);
-
-  const productsById = new Map<string, ProductNameMeta>();
-  for (const p of productRows) {
-    productsById.set(p.id, {
-      name: p.name,
-      nameHe: p.nameHe,
-      nameAr: p.nameAr,
-      nameEn: p.nameEn,
-    });
-  }
-
-  const latestCountRows =
-    allProductIds.size === 0
-      ? []
-      : ((await prismaAny.inventoryCount.findMany({
-          where: {
-            inventoryProductId: { in: [...allProductIds] },
-            ...ACTIVE_COUNT_LINE_WHERE,
-          },
-          orderBy: LATEST_COUNT_ORDER_BY,
-          distinct: ["inventoryProductId", "locationId"],
-          select: {
-            inventoryProductId: true,
-            locationId: true,
-            currentQuantity: true,
-          },
-        })) as Array<{
-          inventoryProductId: string;
-          locationId: string | null;
-          currentQuantity: number;
-        }>);
-  const totalsByLocationId = new Map<string, Map<string, number>>();
-  const locationTotals = (lid: string | null) => {
-    const key = lid ?? "";
-    let cached = totalsByLocationId.get(key);
-    if (!cached) {
-      cached = locationTotalsFromLatestCounts(latestCountRows, lid);
-      totalsByLocationId.set(key, cached);
-    }
-    return cached;
-  };
-  // fallback משורות הסשן אם המוצר נמחק מהקטלוג
+  const productsById = await loadProductsById([...allProductIds]);
   for (const session of typedSessions) {
     for (const line of session.lines) {
       if (!productsById.has(line.inventoryProductId)) {
@@ -560,44 +669,14 @@ export async function listSessionsForCopy(params: {
     }
   }
 
-  const exclusionCache = new Map<string, string[]>();
-
   const result: CountCopySession[] = [];
   for (const session of typedSessions) {
     const explicitCounts = sessionLinesToExplicitCountMap(session.lines);
-    const shelfInfo = session.locationId
-      ? shelfByLocationId.get(session.locationId)
-      : undefined;
-
-    let orderedIds: string[];
-    if (shelfInfo) {
-      const countDay = israelYmd(session.countDate);
-      const scope = resolveCountRoundScope(shelfInfo.shelf, countDay);
-      const cacheKey = `${scope.locationKey}|${scope.countDay}`;
-      let excluded = exclusionCache.get(cacheKey);
-      if (!excluded) {
-        excluded = await loadExcludedProductIds(scope);
-        exclusionCache.set(cacheKey, excluded);
-      }
-      const excludedSet = new Set(excluded);
-      orderedIds = shelfInfo.orderedIds.filter((id) => !excludedSet.has(id));
-    } else {
-      // מדף ללא locationId — נשארים עם שורות הסשן בלבד (legacy)
-      orderedIds = session.lines.map((l) => l.inventoryProductId);
-      // ייחודיות תוך שמירת סדר הופעה
-      const seen = new Set<string>();
-      orderedIds = orderedIds.filter((id) => {
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-    }
-
-    const products = buildCopyProductRows({
+    const orderedIds = sessionLineProductIdsInSavedOrder(session.lines);
+    const products = buildHistoricalCopyProductRows({
       orderedProductIds: orderedIds,
       productsById,
       explicitCountsByProductId: explicitCounts,
-      totalsByProductId: locationTotals(session.locationId),
     });
 
     result.push({

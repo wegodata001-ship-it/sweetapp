@@ -23,6 +23,9 @@ import {
   countedCopyLabel,
   totalCopyLabel,
   uniqueCopyProductsByRecordId,
+  buildCurrentInventoryCopyRows,
+  buildHistoricalCopyProductRows,
+  sessionLineProductIdsInSavedOrder,
   type CountCopyProduct,
   type CountCopySession,
 } from "./count-copy-service";
@@ -728,3 +731,117 @@ describe("count-copy duplicate snapshots", () => {
     assert.equal(lines.filter((line) => line.startsWith("1. ")).length, 1);
   });
 });
+
+describe("current inventory copy vs historical session copy", () => {
+  const meta = (id: string, name: string) =>
+    [
+      id,
+      { name, nameHe: name, nameAr: name, nameEn: name },
+    ] as const;
+
+  it("current copy keeps all 23 screen products including zeros, in screen order", () => {
+    const ordered = Array.from({ length: 23 }, (_, i) => `p${i + 1}`);
+    const qty = new Map(ordered.map((id, i) => [id, i === 4 || i === 8 ? 0 : i + 1]));
+    const rows = buildCurrentInventoryCopyRows({
+      orderedProductIds: ordered,
+      productsById: new Map(ordered.map((id, i) => meta(id, `صنف ${i + 1}`))),
+      locationQtyByProductId: qty,
+    });
+    assert.equal(rows.length, 23);
+    assert.equal(rows[4]!.totalQuantity, 0);
+    assert.equal(rows[8]!.quantity, 0);
+    const text = formatCountSessionCopyText(
+      copySession("current", {
+        locationName: "قائمة مخزن العجوت",
+        countDate: "2026-12-23T00:00:00.000Z",
+        products: rows,
+      }),
+      "ar",
+    );
+    const lines = productLines(text);
+    assert.equal(lines.length, 23);
+    assert.equal(lines[0], "1. صنف 1 - 1");
+    assert.equal(lines[4], "5. صنف 5 - 0");
+    assert.equal(lines[22], "23. صنف 23 - 23");
+  });
+
+  it("historical copy keeps only the 17 saved session lines and original quantities", () => {
+    const saved = Array.from({ length: 17 }, (_, i) => `p${i + 1}`);
+    const laterAdded = ["p18", "p19", "p20", "p21", "p22", "p23"];
+    const explicit = new Map(saved.map((id, i) => [id, i === 4 ? 0 : i + 1]));
+    const rows = buildHistoricalCopyProductRows({
+      orderedProductIds: [...saved, ...laterAdded],
+      productsById: new Map(
+        [...saved, ...laterAdded].map((id, i) => meta(id, `صنف ${i + 1}`)),
+      ),
+      explicitCountsByProductId: explicit,
+    });
+    assert.equal(rows.length, 17);
+    assert.equal(rows.some((r) => r.inventoryProductId === "p18"), false);
+    assert.equal(rows[4]!.quantity, 0);
+    assert.equal(rows[4]!.totalQuantity, 0);
+    const text = formatCountSessionCopyText(
+      copySession("s814", {
+        sessionNumber: 814,
+        products: rows,
+      }),
+      "ar",
+    );
+    const lines = productLines(text);
+    assert.equal(lines.length, 17);
+    assert.equal(lines[16], "17. صنف 17 - 17");
+    assert.doesNotMatch(text, /صنف 18/);
+    assert.doesNotMatch(text, /صنف 23/);
+  });
+
+  it("does not invent zero for a historical product that was never counted", () => {
+    const rows = buildHistoricalCopyProductRows({
+      orderedProductIds: ["a", "b", "c"],
+      productsById: new Map([meta("a", "A"), meta("b", "B"), meta("c", "C")]),
+      explicitCountsByProductId: new Map([
+        ["a", 13],
+        ["b", 0],
+      ]),
+    });
+    assert.deepEqual(
+      rows.map((r) => r.inventoryProductId),
+      ["a", "b"],
+    );
+    assert.equal(rows[1]!.quantity, 0);
+    const text = formatCountSessionCopyText(copySession("s", { products: rows }), "ar");
+    assert.match(text, /1\. A - 13/);
+    assert.match(text, /2\. B - 0/);
+    assert.doesNotMatch(text, /C -/);
+  });
+
+  it("historical copy does not replace saved qty with a later current total", () => {
+    const rows = buildHistoricalCopyProductRows({
+      orderedProductIds: ["p1"],
+      productsById: new Map([meta("p1", "دقيق")]),
+      explicitCountsByProductId: new Map([["p1", 7]]),
+    });
+    assert.equal(rows[0]!.quantity, 7);
+    assert.equal(rows[0]!.totalQuantity, 7);
+    const text = formatCountSessionCopyText(copySession("s", { products: rows }), "ar");
+    assert.match(text, /1\. دقيق - 7/);
+    assert.doesNotMatch(text, /31/);
+  });
+
+  it("keeps saved session order and unique product ids", () => {
+    const ids = sessionLineProductIdsInSavedOrder([
+      { inventoryProductId: "b", createdAt: "2026-12-20T08:00:02.000Z", id: "2" },
+      { inventoryProductId: "a", createdAt: "2026-12-20T08:00:01.000Z", id: "1" },
+      { inventoryProductId: "b", createdAt: "2026-12-20T08:00:03.000Z", id: "3" },
+    ]);
+    assert.deepEqual(ids, ["a", "b"]);
+  });
+
+  it("Israel calendar still formats 20/12 from a late UTC timestamp", () => {
+    assert.equal(formatCopyCountDate("2026-12-19T22:30:00.000Z"), "20/12");
+    const { start, end } = copyCountDateRange("2026-12-20", "2026-12-22");
+    assert.equal(formatCopyCountDate(start), "20/12");
+    assert.equal(formatCopyCountDate(new Date(end.getTime() - 1)), "22/12");
+    assert.equal(formatCopyCountDate(end), "23/12");
+  });
+});
+
