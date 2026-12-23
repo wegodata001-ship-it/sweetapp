@@ -39,6 +39,7 @@ import {
 } from "./shelf-count-line-row";
 import { requiredQtyToMinimum } from "@/lib/inventory/count-latest";
 import { buildPrefillFromLastCount } from "@/lib/inventory/count-prefill";
+import { appendDisplayedZeroSaveLines } from "@/lib/inventory/count-save-lines";
 import { analyzeWorkerQuantities, parseWorkerQtyField, stepCountQtyField } from "@/lib/inventory/count-worker-qty";
 import {
   buildBaseCountsFromProducts,
@@ -1752,6 +1753,23 @@ function ShelfCountModalInner({
           setError(t("incompleteSitesSave", { name: incomplete[0] }));
           return false;
         }
+        const zeroAwareWorkerLines = appendDisplayedZeroSaveLines({
+          lines,
+          products,
+          hasWorkers: true,
+          workers,
+          actualById,
+          workerQtyByProduct,
+        });
+        lines.length = 0;
+        for (const line of zeroAwareWorkerLines) {
+          const base = countBaseByProduct[line.inventoryProductId];
+          lines.push({
+            ...line,
+            baseLatestCountId: base?.countId,
+            baseLatestCountCreatedAt: base?.createdAt,
+          });
+        }
       } else {
         for (const id of dirtyProductIds) {
           const raw = actualById[id] ?? "";
@@ -1762,6 +1780,23 @@ function ShelfCountModalInner({
           lines.push({
             inventoryProductId: id,
             currentQuantity: qty,
+            baseLatestCountId: base?.countId,
+            baseLatestCountCreatedAt: base?.createdAt,
+          });
+        }
+        const zeroAwareLines = appendDisplayedZeroSaveLines({
+          lines,
+          products,
+          hasWorkers: false,
+          workers: [],
+          actualById,
+          workerQtyByProduct,
+        });
+        lines.length = 0;
+        for (const line of zeroAwareLines) {
+          const base = countBaseByProduct[line.inventoryProductId];
+          lines.push({
+            ...line,
             baseLatestCountId: base?.countId,
             baseLatestCountCreatedAt: base?.createdAt,
           });

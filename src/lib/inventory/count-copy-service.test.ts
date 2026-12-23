@@ -18,14 +18,15 @@ import {
   notCountedCopyLabel,
   resolveCopyProductName,
   sessionLinesToExplicitCountMap,
+  buildSavedSessionCopyRows,
+  buildHistoricalRosterCopyRows,
+  historicalCopyRosterIds,
+  productBelongedToLocationOnCountDay,
   canUseLoadedCopySessions,
   copyQueryKey,
   countedCopyLabel,
   totalCopyLabel,
   uniqueCopyProductsByRecordId,
-  buildCurrentInventoryCopyRows,
-  buildHistoricalCopyProductRows,
-  sessionLineProductIdsInSavedOrder,
   type CountCopyProduct,
   type CountCopySession,
 } from "./count-copy-service";
@@ -51,6 +52,14 @@ describe("count-copy-service formatters", () => {
     assert.equal(formatCopyCountDate(start), "13/8");
     assert.equal(formatCopyCountDate(new Date(end.getTime() - 1)), "13/8");
     assert.equal(formatCopyCountDate(end), "14/8");
+  });
+
+  it("source-day bounds ignore a later to-date", () => {
+    const source = copyCountDateRange("2026-12-20", "2026-12-20");
+    const spanned = copyCountDateRange("2026-12-20", "2026-12-23");
+    assert.equal(formatCopyCountDate(source.start), "20/12");
+    assert.equal(formatCopyCountDate(new Date(source.end.getTime() - 1)), "20/12");
+    assert.notEqual(source.end.getTime(), spanned.end.getTime());
   });
 
   it("location totals match count-screen location qty, not business SUM", () => {
@@ -270,11 +279,10 @@ describe("count-copy location products + not counted", () => {
       },
       "ar",
     );
-    assert.match(text, /1\. A - 0/);
+    assert.match(text, /1\. A - 13/);
     assert.match(text, /2\. B - 0/);
-    assert.match(text, /3\. C - 0/);
-    assert.doesNotMatch(text, /لم يتم الجرد/);
-    assert.doesNotMatch(text, /تم الجرد/);
+    assert.match(text, /3\. C - لم يتم الجرد/);
+    assert.equal(text.includes(" - تم الجرد"), false);
   });
 
   it("TEST E: copy order matches count-screen order (not alphabetical)", () => {
@@ -392,16 +400,17 @@ describe("count-copy location products + not counted", () => {
       })),
     };
     const text = formatAllCountSessionsCopyText([session], "he");
-    assert.match(text, /23\. P23 - 0/);
-    assert.doesNotMatch(text, /לא נספר/);
-    assert.doesNotMatch(text, /נספר/);
+    assert.match(text, /19\. P19 - לא נספר/);
+    assert.match(text, /23\. P23 - לא נספר/);
+    assert.match(text, /1\. P1 - 0/);
+    assert.doesNotMatch(text, /(?<!לא )נספר/);
     assert.equal([...text.matchAll(/^\d+\./gm)].length, 23);
   });
 
-  it("shows current total even when this session did not count the product", () => {
+  it("does not copy later stock when this session did not count the product", () => {
     assert.equal(totalCopyLabel("he"), "סה״כ");
     assert.equal(countedCopyLabel("ar"), "تم الجرد");
-    const rows = buildCopyProductRows({
+    const rows = buildHistoricalRosterCopyRows({
       orderedProductIds: ["makrouta", "croissant", "apple"],
       productsById: new Map([
         meta("makrouta", "مقروطة"),
@@ -409,16 +418,10 @@ describe("count-copy location products + not counted", () => {
         meta("apple", "تفاح"),
       ]),
       explicitCountsByProductId: new Map(),
-      totalsByProductId: new Map([
-        ["makrouta", 5],
-        ["croissant", 12],
-        ["apple", 0],
-      ]),
     });
     assert.equal(rows[0]!.quantity, null);
-    assert.equal(rows[0]!.totalQuantity, 5);
-    assert.equal(rows[1]!.totalQuantity, 12);
-    assert.equal(rows[2]!.totalQuantity, 0);
+    assert.equal(rows[1]!.quantity, null);
+    assert.equal(rows[2]!.quantity, null);
     const text = formatCountSessionCopyText(
       {
         id: "s",
@@ -431,15 +434,14 @@ describe("count-copy location products + not counted", () => {
       },
       "ar",
     );
-    assert.match(text, /1\. مقروطة - 5/);
-    assert.match(text, /2\. كروسون - 12/);
-    assert.match(text, /3\. تفاح - 0/);
-    assert.doesNotMatch(text, /لم يتم الجرد/);
-    assert.doesNotMatch(text, /تم الجرد/);
+    assert.match(text, /1\. مقروطة - لم يتم الجرد/);
+    assert.match(text, /2\. كروسون - لم يتم الجرد/);
+    assert.match(text, /3\. تفاح - لم يتم الجرد/);
+    assert.equal(text.includes(" - تم الجرد"), false);
     assert.doesNotMatch(text, /الإجمالي/);
   });
 
-  it("copy uses on-screen totalQuantity, never counted quantity or status labels", () => {
+  it("copy uses saved session quantity, including zero, and never later stock", () => {
     const session: CountCopySession = {
       id: "s",
       sessionNumber: 1,
@@ -493,22 +495,19 @@ describe("count-copy location products + not counted", () => {
         "قائمة البضاعة نص البلد (عدي ذياب)",
         "14/9",
         "",
-        "1. سدر مبرومة - 4",
-        "2. קקקוווו - 25",
+        "1. سدر مبرومة - 7.5",
+        "2. קקקוווו - 11",
         "3. شوال جبنة شغاله - 0",
-        "4. كيس عجيب شماريم - 106",
+        "4. كيس عجيب شماريم - לא נספר",
       ].join("\n"),
     );
-    assert.doesNotMatch(text, /7\.5/);
-    assert.doesNotMatch(text, /11/);
     assert.doesNotMatch(text, /סה״כ/);
-    assert.doesNotMatch(text, /נספר/);
-    assert.doesNotMatch(text, /לא נספר/);
+    assert.doesNotMatch(text, /(?<!לא )נספר/);
   });
 
-  it("copies all 34 products in displayOrder using totalQuantity", () => {
+  it("copies all 34 products in displayOrder using saved quantity", () => {
     const ordered = Array.from({ length: 34 }, (_, i) => `p${i + 1}`);
-    const rows = buildCopyProductRows({
+    const rows = buildHistoricalRosterCopyRows({
       orderedProductIds: ordered,
       productsById: new Map(
         ordered.map((id, i) => [
@@ -519,13 +518,10 @@ describe("count-copy location products + not counted", () => {
       explicitCountsByProductId: new Map(
         ordered.slice(0, 20).map((id, i) => [id, i === 0 ? 7.5 : i]),
       ),
-      totalsByProductId: new Map(ordered.map((id, i) => [id, i === 0 ? 4 : i])),
     });
     assert.equal(rows.length, 34);
     assert.equal(rows[0]!.quantity, 7.5);
-    assert.equal(rows[0]!.totalQuantity, 4);
     assert.equal(rows[20]!.quantity, null);
-    assert.equal(rows[20]!.totalQuantity, 20);
     const text = formatCountSessionCopyText(
       {
         id: "s",
@@ -540,11 +536,10 @@ describe("count-copy location products + not counted", () => {
     );
     const lines = text.split("\n").filter((l) => /^\d+\./.test(l));
     assert.equal(lines.length, 34);
-    assert.equal(lines[0], "1. P1 - 4");
-    assert.equal(lines[33], "34. P34 - 33");
-    assert.doesNotMatch(text, /7\.5/);
-    assert.doesNotMatch(text, /נספר/);
-    assert.doesNotMatch(text, /לא נספר/);
+    assert.equal(lines[0], "1. P1 - 7.5");
+    assert.equal(lines[20], "21. P21 - לא נספר");
+    assert.equal(lines[33], "34. P34 - לא נספר");
+    assert.doesNotMatch(text, /(?<!לא )נספר/);
     assert.doesNotMatch(text, /סה״כ/);
   });
 });
@@ -601,7 +596,7 @@ describe("count-copy duplicate snapshots", () => {
       copySession("s467", {
         sessionNumber: 467,
         createdAt: "2026-10-05T13:14:10.897Z",
-        products: shelf23.map((p) => ({ ...p, quantity: p.quantity === 0 ? 0 : null })),
+        products: shelf23,
       }),
       copySession("s475", {
         sessionNumber: 475,
@@ -683,7 +678,9 @@ describe("count-copy duplicate snapshots", () => {
     const differentQty = copySession("qty", {
       id: "qty",
       createdAt: "2026-10-05T12:00:00.000Z",
-      products: base.map((p, i) => (i === 0 ? { ...p, totalQuantity: 99 } : p)),
+      products: base.map((p, i) =>
+        i === 0 ? { ...p, quantity: 99, totalQuantity: 99 } : p,
+      ),
     });
     const same = copySession("same", { products: base });
     const collapsed = collapseIdenticalCopySnapshots([
@@ -732,116 +729,128 @@ describe("count-copy duplicate snapshots", () => {
   });
 });
 
-describe("current inventory copy vs historical session copy", () => {
+describe("saved source copy keeps explicit zeros", () => {
   const meta = (id: string, name: string) =>
     [
       id,
       { name, nameHe: name, nameAr: name, nameEn: name },
     ] as const;
 
-  it("current copy keeps all 23 screen products including zeros, in screen order", () => {
-    const ordered = Array.from({ length: 23 }, (_, i) => `p${i + 1}`);
-    const qty = new Map(ordered.map((id, i) => [id, i === 4 || i === 8 ? 0 : i + 1]));
-    const rows = buildCurrentInventoryCopyRows({
+  it("keeps explicit zero inside the session count map", () => {
+    const map = sessionLinesToExplicitCountMap([
+      {
+        inventoryProductId: "zero",
+        currentQuantity: 0,
+        createdAt: "2026-12-20T08:00:00.000Z",
+        countDate: "2026-12-20T06:00:00.000Z",
+        id: "z1",
+      },
+    ]);
+    assert.equal(map.has("zero"), true);
+    assert.equal(map.get("zero"), 0);
+  });
+
+  it("copies 23 saved products including 6 zeros, and does not invent uncounted rows", () => {
+    const ordered = Array.from({ length: 24 }, (_, i) => `p${i + 1}`);
+    const saved = ordered.slice(0, 23);
+    const zeroIds = new Set(["p2", "p5", "p8", "p11", "p14", "p17"]);
+    const explicit = new Map(
+      saved.map((id, i) => [id, zeroIds.has(id) ? 0 : i + 1]),
+    );
+    const rows = buildSavedSessionCopyRows({
       orderedProductIds: ordered,
+      savedProductIds: saved,
       productsById: new Map(ordered.map((id, i) => meta(id, `صنف ${i + 1}`))),
-      locationQtyByProductId: qty,
+      explicitCountsByProductId: explicit,
     });
     assert.equal(rows.length, 23);
-    assert.equal(rows[4]!.totalQuantity, 0);
-    assert.equal(rows[8]!.quantity, 0);
+    assert.equal(rows.filter((r) => r.totalQuantity === 0).length, 6);
+    assert.equal(rows.some((r) => r.inventoryProductId === "p24"), false);
+    assert.deepEqual(
+      rows.map((r) => r.inventoryProductId),
+      saved,
+    );
     const text = formatCountSessionCopyText(
-      copySession("current", {
-        locationName: "قائمة مخزن العجوت",
-        countDate: "2026-12-23T00:00:00.000Z",
+      {
+        id: "s",
+        sessionNumber: 1,
+        locationId: "loc",
+        locationName: "مخزن",
+        countDate: "2026-12-20T06:00:00.000Z",
+        createdAt: "2026-12-20T08:00:00.000Z",
+        products: rows,
+      },
+      "ar",
+    );
+    const lines = text.split("\n").filter((line) => /^\d+\./.test(line));
+    assert.equal(lines.length, 23);
+    assert.equal(lines[1], "2. صنف 2 - 0");
+    assert.equal(lines[16], "17. صنف 17 - 0");
+    assert.doesNotMatch(text, /صنف 24/);
+  });
+
+  it("shows the full day roster, keeps saved zeros, and marks unsaved products as not counted", () => {
+    const ordered = Array.from({ length: 24 }, (_, i) => `p${i + 1}`);
+    const saved = ordered.slice(0, 17);
+    const zeroIds = new Set(["p2", "p5", "p8", "p11", "p14", "p17"]);
+    const belonged = ordered.slice(0, 23);
+    const roster = historicalCopyRosterIds({
+      currentOrderedIds: ordered,
+      savedProductIds: saved,
+      excludedProductIds: [],
+      belongedIds: belonged,
+    });
+    const rows = buildHistoricalRosterCopyRows({
+      orderedProductIds: roster,
+      productsById: new Map(ordered.map((id, i) => meta(id, `صنف ${i + 1}`))),
+      explicitCountsByProductId: new Map(
+        saved.map((id, i) => [id, zeroIds.has(id) ? 0 : i + 1]),
+      ),
+    });
+    assert.equal(roster.length, 23);
+    assert.equal(rows.length, 23);
+    assert.equal(rows.filter((r) => r.quantity === 0).length, 6);
+    assert.equal(rows.filter((r) => r.quantity === null).length, 6);
+    assert.equal(rows.some((r) => r.inventoryProductId === "p24"), false);
+    const text = formatCountSessionCopyText(
+      copySession("s", {
+        locationName: "مخزن",
+        countDate: "2026-12-20T06:00:00.000Z",
         products: rows,
       }),
       "ar",
     );
     const lines = productLines(text);
     assert.equal(lines.length, 23);
-    assert.equal(lines[0], "1. صنف 1 - 1");
-    assert.equal(lines[4], "5. صنف 5 - 0");
-    assert.equal(lines[22], "23. صنف 23 - 23");
+    assert.equal(lines[1], "2. صنف 2 - 0");
+    assert.equal(lines[17], "18. صنف 18 - لم يتم الجرد");
+    assert.equal(formatAllCountSessionsCopyText([copySession("s", { products: rows })], "ar").includes("2. صنف 2 - 0"), true);
   });
 
-  it("historical copy keeps only the 17 saved session lines and original quantities", () => {
-    const saved = Array.from({ length: 17 }, (_, i) => `p${i + 1}`);
-    const laterAdded = ["p18", "p19", "p20", "p21", "p22", "p23"];
-    const explicit = new Map(saved.map((id, i) => [id, i === 4 ? 0 : i + 1]));
-    const rows = buildHistoricalCopyProductRows({
-      orderedProductIds: [...saved, ...laterAdded],
-      productsById: new Map(
-        [...saved, ...laterAdded].map((id, i) => meta(id, `صنف ${i + 1}`)),
-      ),
-      explicitCountsByProductId: explicit,
-    });
-    assert.equal(rows.length, 17);
-    assert.equal(rows.some((r) => r.inventoryProductId === "p18"), false);
-    assert.equal(rows[4]!.quantity, 0);
-    assert.equal(rows[4]!.totalQuantity, 0);
-    const text = formatCountSessionCopyText(
-      copySession("s814", {
-        sessionNumber: 814,
-        products: rows,
+  it("omits later-added products and daily/global exclusions unless that session saved them", () => {
+    const dayEnd = new Date("2026-12-21T00:00:00.000Z");
+    assert.equal(
+      productBelongedToLocationOnCountDay({
+        placementCreatedAt: "2026-12-22T08:00:00.000Z",
+        countDayEndExclusive: dayEnd,
+        hadCountOnOrBeforeDay: false,
       }),
-      "ar",
+      false,
     );
-    const lines = productLines(text);
-    assert.equal(lines.length, 17);
-    assert.equal(lines[16], "17. صنف 17 - 17");
-    assert.doesNotMatch(text, /صنف 18/);
-    assert.doesNotMatch(text, /صنف 23/);
-  });
-
-  it("does not invent zero for a historical product that was never counted", () => {
-    const rows = buildHistoricalCopyProductRows({
-      orderedProductIds: ["a", "b", "c"],
-      productsById: new Map([meta("a", "A"), meta("b", "B"), meta("c", "C")]),
-      explicitCountsByProductId: new Map([
-        ["a", 13],
-        ["b", 0],
-      ]),
-    });
-    assert.deepEqual(
-      rows.map((r) => r.inventoryProductId),
-      ["a", "b"],
+    assert.equal(
+      productBelongedToLocationOnCountDay({
+        placementCreatedAt: "2026-12-22T08:00:00.000Z",
+        countDayEndExclusive: dayEnd,
+        hadCountOnOrBeforeDay: true,
+      }),
+      true,
     );
-    assert.equal(rows[1]!.quantity, 0);
-    const text = formatCountSessionCopyText(copySession("s", { products: rows }), "ar");
-    assert.match(text, /1\. A - 13/);
-    assert.match(text, /2\. B - 0/);
-    assert.doesNotMatch(text, /C -/);
-  });
-
-  it("historical copy does not replace saved qty with a later current total", () => {
-    const rows = buildHistoricalCopyProductRows({
-      orderedProductIds: ["p1"],
-      productsById: new Map([meta("p1", "دقيق")]),
-      explicitCountsByProductId: new Map([["p1", 7]]),
+    const roster = historicalCopyRosterIds({
+      currentOrderedIds: ["keep", "round-out", "global-out", "later", "saved-excluded"],
+      savedProductIds: ["keep", "saved-excluded"],
+      excludedProductIds: ["round-out", "global-out", "saved-excluded"],
+      belongedIds: ["keep", "round-out", "global-out", "saved-excluded"],
     });
-    assert.equal(rows[0]!.quantity, 7);
-    assert.equal(rows[0]!.totalQuantity, 7);
-    const text = formatCountSessionCopyText(copySession("s", { products: rows }), "ar");
-    assert.match(text, /1\. دقيق - 7/);
-    assert.doesNotMatch(text, /31/);
-  });
-
-  it("keeps saved session order and unique product ids", () => {
-    const ids = sessionLineProductIdsInSavedOrder([
-      { inventoryProductId: "b", createdAt: "2026-12-20T08:00:02.000Z", id: "2" },
-      { inventoryProductId: "a", createdAt: "2026-12-20T08:00:01.000Z", id: "1" },
-      { inventoryProductId: "b", createdAt: "2026-12-20T08:00:03.000Z", id: "3" },
-    ]);
-    assert.deepEqual(ids, ["a", "b"]);
-  });
-
-  it("Israel calendar still formats 20/12 from a late UTC timestamp", () => {
-    assert.equal(formatCopyCountDate("2026-12-19T22:30:00.000Z"), "20/12");
-    const { start, end } = copyCountDateRange("2026-12-20", "2026-12-22");
-    assert.equal(formatCopyCountDate(start), "20/12");
-    assert.equal(formatCopyCountDate(new Date(end.getTime() - 1)), "22/12");
-    assert.equal(formatCopyCountDate(end), "23/12");
+    assert.deepEqual(roster, ["keep", "saved-excluded"]);
   });
 });
-
