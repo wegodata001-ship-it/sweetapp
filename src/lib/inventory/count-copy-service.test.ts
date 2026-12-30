@@ -20,6 +20,8 @@ import {
   sessionLinesToExplicitCountMap,
   buildSavedSessionCopyRows,
   buildHistoricalRosterCopyRows,
+  previousSavedQuantityForLocation,
+  resolveCopyDisplayQuantity,
   historicalCopyRosterIds,
   productBelongedToLocationOnCountDay,
   canUseLoadedCopySessions,
@@ -825,6 +827,141 @@ describe("saved source copy keeps explicit zeros", () => {
     assert.equal(lines[1], "2. صنف 2 - 0");
     assert.equal(lines[17], "18. صنف 18 - لم يتم الجرد");
     assert.equal(formatAllCountSessionsCopyText([copySession("s", { products: rows })], "ar").includes("2. صنف 2 - 0"), true);
+  });
+
+  it("inherits previous same-location quantity when the worker left the product uncounted", () => {
+    const rows = buildHistoricalRosterCopyRows({
+      orderedProductIds: ["counted", "zero", "inherited", "never"],
+      productsById: new Map([
+        meta("counted", "مقروطة"),
+        meta("zero", "كروسون"),
+        meta("inherited", "تفاح"),
+        meta("never", "جديد"),
+      ]),
+      explicitCountsByProductId: new Map([
+        ["counted", 13],
+        ["zero", 0],
+      ]),
+      previousCountsByProductId: new Map([
+        ["counted", 99],
+        ["zero", 8],
+        ["inherited", 7],
+      ]),
+    });
+    assert.equal(rows[0]!.quantity, 13);
+    assert.equal(rows[0]!.countedQuantity, 13);
+    assert.equal(rows[0]!.inheritedQuantity, null);
+    assert.equal(rows[0]!.quantitySource, "counted");
+    assert.equal(rows[1]!.quantity, 0);
+    assert.equal(rows[1]!.countedQuantity, 0);
+    assert.equal(rows[1]!.quantitySource, "counted");
+    assert.equal(rows[2]!.quantity, 7);
+    assert.equal(rows[2]!.countedQuantity, null);
+    assert.equal(rows[2]!.inheritedQuantity, 7);
+    assert.equal(rows[2]!.quantitySource, "inherited");
+    assert.equal(rows[3]!.quantity, null);
+    assert.equal(rows[3]!.quantitySource, "missing");
+    const text = formatCountSessionCopyText(
+      copySession("s", {
+        locationName: "قائمة الكعك",
+        countDate: "2026-12-28T06:00:00.000Z",
+        products: rows,
+      }),
+      "ar",
+    );
+    assert.match(text, /1\. مقروطة - 13/);
+    assert.match(text, /2\. كروسون - 0/);
+    assert.match(text, /3\. تفاح - 7/);
+    assert.match(text, /4\. جديد - لم يتم الجرد/);
+  });
+
+  it("picks the last previous count for the same product and location only", () => {
+    const before = new Date("2026-12-28T00:00:00.000Z");
+    const counts = [
+      {
+        inventoryProductId: "cake",
+        locationId: "shop",
+        currentQuantity: 4,
+        countDate: "2026-12-20T06:00:00.000Z",
+        createdAt: "2026-12-20T08:00:00.000Z",
+        id: "a",
+      },
+      {
+        inventoryProductId: "cake",
+        locationId: "shop",
+        currentQuantity: 9,
+        countDate: "2026-12-27T06:00:00.000Z",
+        createdAt: "2026-12-27T08:00:00.000Z",
+        id: "b",
+      },
+      {
+        inventoryProductId: "cake",
+        locationId: "shop",
+        currentQuantity: 0,
+        countDate: "2026-12-26T06:00:00.000Z",
+        createdAt: "2026-12-26T08:00:00.000Z",
+        id: "c",
+      },
+      {
+        inventoryProductId: "cake",
+        locationId: "warehouse",
+        currentQuantity: 55,
+        countDate: "2026-12-27T06:00:00.000Z",
+        createdAt: "2026-12-27T09:00:00.000Z",
+        id: "d",
+      },
+      {
+        inventoryProductId: "cake",
+        locationId: "shop",
+        currentQuantity: 99,
+        countDate: "2026-12-29T06:00:00.000Z",
+        createdAt: "2026-12-29T08:00:00.000Z",
+        id: "e",
+      },
+      {
+        inventoryProductId: "other",
+        locationId: "shop",
+        currentQuantity: 12,
+        countDate: "2026-12-27T06:00:00.000Z",
+        createdAt: "2026-12-27T08:00:00.000Z",
+        id: "f",
+      },
+    ];
+    assert.equal(
+      previousSavedQuantityForLocation({
+        counts,
+        inventoryProductId: "cake",
+        locationId: "shop",
+        beforeExclusive: before,
+      }),
+      9,
+    );
+    assert.equal(
+      previousSavedQuantityForLocation({
+        counts: counts.filter((row) => row.id !== "b"),
+        inventoryProductId: "cake",
+        locationId: "shop",
+        beforeExclusive: before,
+      }),
+      0,
+    );
+    assert.equal(
+      previousSavedQuantityForLocation({
+        counts,
+        inventoryProductId: "cake",
+        locationId: "missing-loc",
+        beforeExclusive: before,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCopyDisplayQuantity({
+        hasCounted: true,
+        countedQuantity: 0,
+        previousQuantity: 9,
+      }).quantity,
+      0,
+    );
   });
 
   it("omits later-added products and daily/global exclusions unless that session saved them", () => {

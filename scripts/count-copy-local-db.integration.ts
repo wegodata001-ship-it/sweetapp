@@ -393,11 +393,15 @@ async function main() {
     });
     assert.equal(savedZeros, 6);
 
+    const countsBeforeCopy = await prisma.inventoryCount.count();
+    const sessionsBeforeCopy = await prisma.inventoryCountSession.count();
     const partialCopy = await listSessionsForCopy({
       from: "2026-12-19",
       to: "2026-12-19",
       locationId: locA.id,
     });
+    assert.equal(await prisma.inventoryCount.count(), countsBeforeCopy);
+    assert.equal(await prisma.inventoryCountSession.count(), sessionsBeforeCopy);
     assert.equal(partialCopy.length, 1);
     assert.equal(partialCopy[0]!.products.length, 21);
     assert.equal(
@@ -405,8 +409,32 @@ async function main() {
       0,
     );
     assert.equal(
+      partialCopy[0]!.products.find((p) => p.inventoryProductId === productsA[1]!.id)
+        ?.quantitySource,
+      "counted",
+    );
+    const inheritedPrev = saveLines.find(
+      (line) => line.inventoryProductId === productsA[5]!.id,
+    )?.currentQuantity;
+    assert.equal(typeof inheritedPrev, "number");
+    assert.equal(
       partialCopy[0]!.products.find((p) => p.inventoryProductId === productsA[5]!.id)?.quantity,
+      inheritedPrev,
+    );
+    assert.equal(
+      partialCopy[0]!.products.find((p) => p.inventoryProductId === productsA[5]!.id)
+        ?.countedQuantity,
       null,
+    );
+    assert.equal(
+      partialCopy[0]!.products.find((p) => p.inventoryProductId === productsA[5]!.id)
+        ?.inheritedQuantity,
+      inheritedPrev,
+    );
+    assert.equal(
+      partialCopy[0]!.products.find((p) => p.inventoryProductId === productsA[5]!.id)
+        ?.quantitySource,
+      "inherited",
     );
     assert.equal(
       partialCopy[0]!.products.some((p) => p.inventoryProductId === productsA[20]!.id),
@@ -421,8 +449,9 @@ async function main() {
       false,
     );
     const partialText = formatCountSessionCopyText(partialCopy[0]!, "ar");
-    assert.match(partialText, /لم يتم الجرد/);
+    assert.doesNotMatch(partialText, /لم يتم الجرد/);
     assert.doesNotMatch(partialText, /99/);
+    assert.match(partialText, new RegExp(` - ${inheritedPrev}$`, "m"));
     const partialPreview = partialCopy[0]!.products.map((p, i) => {
       const qty = p.quantity === null ? "لم يتم الجرد" : String(p.quantity);
       return `${i + 1}. ${p.nameAr || p.name} - ${qty}`;

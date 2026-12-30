@@ -2,8 +2,10 @@
  * העתקת ספירות היסטוריות — Read Only.
  * «من تاريخ» עד «إلى تاريخ» לפי לוח ישראל.
  * רשימת המוצרים = רוסטר המיקום ביום הספירה, כולל מוצרים שלא נשמרו.
- * כמות מועתקת = הכמות השמורה באותו סשן, כולל 0 מפורש.
- * מוצר בלי שורת ספירה מוצג כ«לא נספר» — לא 0 מומצא ולא מלאי מיום מאוחר יותר.
+ * כמות מוצגת = הכמות השמורה באותו סשן, כולל 0 מפורש.
+ * מוצר בלי שורה ביום הספירה יורש את آخر جرد محفوظ سابق لنفس المنتج ونفس الموقع.
+ * אין ירושה מיום מאוחר יותר או ממיקום אחר. בלי היסטוריה קודמת → «לא נספר».
+ * ההבחנה בין כמות שנספרה בפועל לכמות מורשת נשמרת בשדות counted/inherited.
  * מוצר שנוסף למיקום אחרי יום הספירה לא נכנס לרשימה ההיסטורית.
  * לא יוצר/מעדכן/מוחק ספירות או מלאי.
  */
@@ -28,6 +30,8 @@ import {
   israelYmd,
 } from "@/lib/inventory/count-history-audit";
 
+export type CountCopyQuantitySource = "counted" | "inherited" | "missing";
+
 export type CountCopyProduct = {
   inventoryProductId: string;
   name: string;
@@ -35,15 +39,30 @@ export type CountCopyProduct = {
   nameAr: string | null;
   nameEn: string | null;
   /**
-   * הכמות שנשמרה בספירה ההיסטורית (כולל 0 מפורש).
-   * null = אין רשומת ספירה ליום/סשן → «לא נספר».
+   * הכמות המוצגת ברשימה ובהעתקה.
+   * ספירה שמורה ביום/סשן (כולל 0) גוברת. אחרת — כמות מורשת מג'רד קודם.
+   * null = אין ספירה ביום ואין جرد קודם → «לא נספר».
    */
   quantity: number | null;
+  /** הכמות שנספרה בפועל בסשן זה. null = לא נשמרה שורה. */
+  countedQuantity?: number | null;
+  /** כמות מורשת מג'רד קודם לאותו מוצר ואותו מיקום. null = אין ירושה. */
+  inheritedQuantity?: number | null;
+  quantitySource?: CountCopyQuantitySource;
   /**
    * מלאי נוכחי אמיתי = SUM הספירה האחרונה בכל מיקום אחסון.
    * נפרד מסטטוס הספירה של הסשן — מוצר יכול להיות «לא נספר» ועדיין סה״כ > 0.
    */
   totalQuantity: number;
+};
+
+export type PreviousCountCandidate = {
+  inventoryProductId: string;
+  locationId: string | null;
+  currentQuantity: number;
+  countDate: Date | string;
+  createdAt?: Date | string | null;
+  id?: string | null;
 };
 
 export type CountCopySession = {
@@ -278,14 +297,86 @@ export function buildSavedSessionCopyRows(params: {
   return rows;
 }
 
+function timestampMs(value: Date | string | null | undefined): number {
+  if (value == null) return -1;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : -1;
+}
+
+/**
+ * آخر كمية محفوظة لنفس المنتج ونفس الموقع قبل تاريخ الجرد.
+ * لا تستخدم يوم الجرد نفسه، ولا يومًا لاحقًا، ولا موقعًا مختلفًا.
+ * الصفر المحفوظ سابقًا يبقى صفرًا. בלי היסטוריה → null.
+ */
+export function previousSavedQuantityForLocation(params: {
+  counts: PreviousCountCandidate[];
+  inventoryProductId: string;
+  locationId: string;
+  beforeExclusive: Date;
+}): number | null {
+  const productId = params.inventoryProductId.trim();
+  const locationId = params.locationId.trim();
+  if (!productId || !locationId) return null;
+  const beforeMs = params.beforeExclusive.getTime();
+  if (!Number.isFinite(beforeMs)) return null;
+
+  let best: PreviousCountCandidate | null = null;
+  for (const row of params.counts) {
+    if (row.inventoryProductId?.trim() !== productId) continue;
+    if ((row.locationId ?? "").trim() !== locationId) continue;
+    const countMs = timestampMs(row.countDate);
+    if (countMs < 0 || countMs >= beforeMs) continue;
+    const qty = Number(row.currentQuantity);
+    if (!Number.isFinite(qty) || qty < 0) continue;
+    if (!best || isNewerCopyCountLine(row, best)) best = row;
+  }
+  return best ? Number(best.currentQuantity) : null;
+}
+
+export function resolveCopyDisplayQuantity(params: {
+  hasCounted: boolean;
+  countedQuantity: number | null;
+  previousQuantity: number | null;
+}): {
+  quantity: number | null;
+  countedQuantity: number | null;
+  inheritedQuantity: number | null;
+  quantitySource: CountCopyQuantitySource;
+} {
+  if (params.hasCounted && params.countedQuantity != null) {
+    return {
+      quantity: params.countedQuantity,
+      countedQuantity: params.countedQuantity,
+      inheritedQuantity: null,
+      quantitySource: "counted",
+    };
+  }
+  if (params.previousQuantity != null) {
+    return {
+      quantity: params.previousQuantity,
+      countedQuantity: null,
+      inheritedQuantity: params.previousQuantity,
+      quantitySource: "inherited",
+    };
+  }
+  return {
+    quantity: null,
+    countedQuantity: null,
+    inheritedQuantity: null,
+    quantitySource: "missing",
+  };
+}
+
 /**
  * רוסטר היסטורי מלא: כל מוצרי היום בסדר המדף.
- * כמות שמורה נשארת כמות, כולל 0. בלי שורה = null («לא נספר»), לא 0.
+ * כמות שמורה נשארת כמות, כולל 0.
+ * בלי שורה: ירושה מג'רד קודם לאותו מוצר+מיקום, אחרת null («לא נספר»).
  */
 export function buildHistoricalRosterCopyRows(params: {
   orderedProductIds: string[];
   productsById: Map<string, ProductNameMeta>;
   explicitCountsByProductId: Map<string, number>;
+  previousCountsByProductId?: Map<string, number>;
 }): CountCopyProduct[] {
   const rows: CountCopyProduct[] = [];
   const seen = new Set<string>();
@@ -295,15 +386,24 @@ export function buildHistoricalRosterCopyRows(params: {
     const meta = params.productsById.get(id);
     if (!meta) continue;
     const hasCount = params.explicitCountsByProductId.has(id);
-    const qty = hasCount ? params.explicitCountsByProductId.get(id)! : null;
+    const previousRaw = params.previousCountsByProductId?.get(id);
+    const resolved = resolveCopyDisplayQuantity({
+      hasCounted: hasCount,
+      countedQuantity: hasCount ? params.explicitCountsByProductId.get(id)! : null,
+      previousQuantity:
+        previousRaw != null && Number.isFinite(previousRaw) ? previousRaw : null,
+    });
     rows.push({
       inventoryProductId: id,
       name: meta.nameHe?.trim() || meta.name,
       nameHe: meta.nameHe,
       nameAr: meta.nameAr,
       nameEn: meta.nameEn,
-      quantity: qty,
-      totalQuantity: qty ?? 0,
+      quantity: resolved.quantity,
+      countedQuantity: resolved.countedQuantity,
+      inheritedQuantity: resolved.inheritedQuantity,
+      quantitySource: resolved.quantitySource,
+      totalQuantity: resolved.quantity ?? 0,
     });
   }
   return rows;
@@ -533,7 +633,8 @@ export function formatAllCountSessionsCopyText(
 
 /**
  * ספירות COMPLETED (לא VOID) בטווח הימים from..to לפי לוח ישראל.
- * רשימת מוצרים = רוסטר המיקום ביום הסשן, כולל 0 שמור ו«לא נספר» למוצר בלי שורה.
+ * רשימת מוצרים = רוסטר המיקום ביום הסשן, כולל 0 שמור.
+ * מוצר בלי שורה יורש آخر جرد سابق لنفس المنتج والموقع، وإلا «לא נספר».
  */
 export async function listSessionsForCopy(params: {
   from: string;
@@ -694,6 +795,7 @@ export async function listSessionsForCopy(params: {
   }
 
   const priorCountDays = new Map<string, string[]>();
+  const priorCountRows: PreviousCountCandidate[] = [];
   if (locationIds.length > 0 && allProductIds.size > 0) {
     const priorCounts = (await prismaAny.inventoryCount.findMany({
       where: {
@@ -703,17 +805,24 @@ export async function listSessionsForCopy(params: {
         ...ACTIVE_COUNT_LINE_WHERE,
       },
       select: {
+        id: true,
         inventoryProductId: true,
         locationId: true,
+        currentQuantity: true,
         countDate: true,
+        createdAt: true,
       },
     })) as Array<{
+      id: string;
       inventoryProductId: string;
       locationId: string | null;
+      currentQuantity: number;
       countDate: Date;
+      createdAt: Date;
     }>;
     for (const row of priorCounts) {
       if (!row.locationId) continue;
+      priorCountRows.push(row);
       const key = `${row.locationId}|${row.inventoryProductId}`;
       const days = priorCountDays.get(key) ?? [];
       days.push(israelYmd(row.countDate));
@@ -765,10 +874,26 @@ export async function listSessionsForCopy(params: {
       });
     }
 
+    const previousCountsByProductId = new Map<string, number>();
+    if (session.locationId) {
+      const dayStart = israelDayStartUtc(countDay);
+      for (const id of orderedProductIds) {
+        if (explicitCounts.has(id)) continue;
+        const previous = previousSavedQuantityForLocation({
+          counts: priorCountRows,
+          inventoryProductId: id,
+          locationId: session.locationId,
+          beforeExclusive: dayStart,
+        });
+        if (previous != null) previousCountsByProductId.set(id, previous);
+      }
+    }
+
     const products = buildHistoricalRosterCopyRows({
       orderedProductIds,
       productsById,
       explicitCountsByProductId: explicitCounts,
+      previousCountsByProductId,
     });
 
     result.push({
